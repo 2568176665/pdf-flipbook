@@ -45,6 +45,25 @@ function setup({ page, blob = {}, getDocument, sourceURL = 'example.pdf' } = {})
   return { flip, provider, output, revoked, requests, messages }
 }
 
+test('viewer uses native buttons, CustomEvent, replaceChildren, and sanitized annotations', () => {
+  const source = fs.readFileSync('lib/js/flip.js', 'utf8')
+  const css = fs.readFileSync('lib/css/main.css', 'utf8')
+
+  assert.doesNotMatch(source, /createEvent\(|initCustomEvent|innerHTML\s*=|keyCode|role:\s*"button"|\.filter\("div"\)/)
+  assert.match(source, /button: "<button\/>"/)
+  assert.match(source, /i\(h\.button,/)
+  assert.match(source, /button\.attr\("type", "button"\)/)
+  assert.match(source, /button\.attr\("aria-label", label\)/)
+  assert.match(source, /new CustomEvent\("outlineloaded"/)
+  assert.match(source, /new CustomEvent\("pagemode"/)
+  assert.match(source, /new CustomEvent\("namedaction"/)
+  assert.match(source, /setSanitizedHtml\(h, f\.dest\.substr\(6\)\)/)
+  assert.match(source, /this\.container\.replaceChildren\(\)/)
+  assert.match(css, /scrollbar-color:/)
+  assert.match(css, /@supports not \(scrollbar-color: auto\)/)
+  assert.ok(css.indexOf('::-webkit-scrollbar') > css.indexOf('@supports not (scrollbar-color: auto)'))
+})
+
 test('viewer controls expose accessible labels and keyboard-operable thumbnails', () => {
   const source = fs.readFileSync('lib/js/flip.js', 'utf8')
   const css = fs.readFileSync('lib/css/main.css', 'utf8')

@@ -27,7 +27,8 @@
     direction: ltr
 }
 
-.df-container div {
+.df-container div,
+.df-container button {
     box-sizing: border-box !important
 }
 
@@ -611,7 +612,10 @@ span.df-share-title {
     z-index: 2;
     display: inline-block;
     padding: 12px 5px;
-    line-height: 1
+    line-height: 1;
+    appearance: none;
+    border: 0;
+    font-family: inherit
 }
 
 .df-floating .df-ui-controls>.df-ui-btn:first-child {
@@ -1514,44 +1518,59 @@ section.linkAnnotation a .annotationLayer>a {
     transform: translateZ(0)
 }
 
-.df-container ::-webkit-scrollbar {
-    width: 8px
+.df-container,
+.df-container * {
+    --scrollbar-thumb: rgba(0, 0, 0, 0.55);
+    --scrollbar-track: rgba(0, 0, 0, 0.12);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    scrollbar-width: thin
 }
 
-.df-container ::-webkit-scrollbar-button {
-    height: 8px
-}
+@supports not (scrollbar-color: auto) {
+    .df-container,
+    .df-container * {
+        scrollbar-width: auto
+    }
 
-.df-container ::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.3);
-    border: 0 none #fff;
-    border-radius: 100px
-}
+    .df-container ::-webkit-scrollbar {
+        width: 8px
+    }
 
-.df-container ::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.5)
-}
+    .df-container ::-webkit-scrollbar-button {
+        height: 8px
+    }
 
-.df-container ::-webkit-scrollbar-thumb:active {
-    background: rgba(0, 0, 0, 0.5)
-}
+    .df-container ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border: 0 none #fff;
+        border-radius: 100px
+    }
 
-.df-container ::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.20);
-    border: 0 none #fff;
-    border-radius: 100px
-}
+    .df-container ::-webkit-scrollbar-thumb:hover {
+        background: rgba(0, 0, 0, 0.7)
+    }
 
-.df-container ::-webkit-scrollbar-track:hover {
-    background: rgba(0, 0, 0, 0.2)
-}
+    .df-container ::-webkit-scrollbar-thumb:active {
+        background: rgba(0, 0, 0, 0.7)
+    }
 
-.df-container ::-webkit-scrollbar-track:active {
-    background: rgba(0, 0, 0, 0.15)
-}
+    .df-container ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+        border: 0 none #fff;
+        border-radius: 100px
+    }
 
-.df-container ::-webkit-scrollbar-corner {
-    background: transparent
+    .df-container ::-webkit-scrollbar-track:hover {
+        background: rgba(0, 0, 0, 0.16)
+    }
+
+    .df-container ::-webkit-scrollbar-track:active {
+        background: rgba(0, 0, 0, 0.2)
+    }
+
+    .df-container ::-webkit-scrollbar-corner {
+        background: transparent
+    }
 }
 
 .df-skipTransition {

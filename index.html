@@ -13,82 +13,65 @@
   <!-- 图标样式表 -->
   <link href="lib/css/gr.css" rel="stylesheet" />
   <!-- 添加 favicon -->
-  <link rel="icon" href="lib\images\favicon.svg" type="image/x-icon" />
+  <link rel="icon" href="lib/images/favicon.svg" type="image/svg+xml" />
 </head>
 
 <body>
+  <main id="main-content">
+    <h1 class="visually-hidden">Great-Will Product Manual</h1>
+    <!-- 主程序 -->
+    <div id="productBrochure"></div>
+  </main>
+
   <!-- Logo导航栏 -->
-  <div id="floating-logo">
-    <button type="button" id="contact-toggle" aria-label="Contact Us" aria-controls="contact-popup" aria-expanded="false">
-      <img src="lib/images/logo.webp" alt="" class="logo" />
+  <aside id="floating-logo" aria-label="Contact">
+    <button type="button" id="contact-toggle" aria-label="Contact Us" aria-controls="contact-popup" aria-expanded="false" popovertarget="contact-popup">
+      <img src="lib/images/logo.webp" alt="" class="logo" width="60" />
     </button>
-    <span class="tooltip">Contact Us</span>
     <!-- 弹出框 -->
-    <div id="contact-popup" hidden>
-      <div class="tooltip-container">
-        <a href="https://api.whatsapp.com/send?phone=8613531717068" target="_blank" rel="noopener" id="whatsapp-link">
-          <img src="lib/images/whatsapp.svg" alt="WhatsApp" class="contact-icon" />
-          <span class="tooltip">WhatsApp</span>
-        </a>
-      </div>
-      <div class="tooltip-container">
-          <a href="https://www.linkedin.com/company/greatwillgps/" target="_blank">
-            <img src="lib/images/Linkedin.svg" alt="LinkedIn" class="contact-icon" />
-            <span class="tooltip">LinkedIn</span>
+    <div id="contact-popup" popover="auto">
+      <ul class="contact-list">
+        <li class="tooltip-container">
+          <a href="https://api.whatsapp.com/send?phone=8613531717068" target="_blank" rel="noopener noreferrer" id="whatsapp-link" aria-label="WhatsApp">
+            <img src="lib/images/whatsapp.svg" alt="" class="contact-icon" width="40" height="40" />
+            <span class="tooltip" aria-hidden="true">WhatsApp</span>
           </a>
-        </div>
-      <div class="tooltip-container">
-        <a href="https://www.facebook.com/HuizhouGreatWillGPSDashcam" target="_blank">
-          <img src="lib/images/facebook.svg" alt="Facebook" class="contact-icon" />
-          <span class="tooltip">Facebook</span>
-        </a>
-      </div>
-      <!-- <div class="tooltip-container">
-        <a href="#" target="_blank" id="email-link">
-          <img src="lib/images/email.png" alt="Email" class="contact-icon" />
-          <span class="tooltip">E-Mail</span>
-        </a>
-      </div> -->
-      <div class="tooltip-container">
-        <a href="https://greatwilliot.com/" target="_blank" id="website-link">
-          <img src="lib/images/website.png" alt="Website" class="contact-icon" />
-          <span class="tooltip">Official website</span>
-        </a>
-      </div>
-      <div class="tooltip-container">
-        <a href="https://www.youtube.com/@GpsTrackerFactorySupplier" target="_blank">
-          <img src="lib/images/youtube.png" alt="YouTube" class="contact-icon" />
-          <span class="tooltip">YouTube</span>
-        </a>
-      </div>
+        </li>
+        <li class="tooltip-container">
+          <a href="https://www.linkedin.com/company/greatwillgps/" target="_blank" rel="noopener noreferrer" aria-label="LinkedIn">
+            <img src="lib/images/Linkedin.svg" alt="" class="contact-icon" width="40" height="40" />
+            <span class="tooltip" aria-hidden="true">LinkedIn</span>
+          </a>
+        </li>
+        <li class="tooltip-container">
+          <a href="https://www.facebook.com/HuizhouGreatWillGPSDashcam" target="_blank" rel="noopener noreferrer" aria-label="Facebook">
+            <img src="lib/images/facebook.svg" alt="" class="contact-icon" width="40" height="40" />
+            <span class="tooltip" aria-hidden="true">Facebook</span>
+          </a>
+        </li>
+        <li class="tooltip-container">
+          <a href="https://greatwilliot.com/" target="_blank" rel="noopener noreferrer" id="website-link" aria-label="Official website">
+            <img src="lib/images/website.png" alt="" class="contact-icon" width="40" height="40" />
+            <span class="tooltip" aria-hidden="true">Official website</span>
+          </a>
+        </li>
+        <li class="tooltip-container">
+          <a href="https://www.youtube.com/@GpsTrackerFactorySupplier" target="_blank" rel="noopener noreferrer" aria-label="YouTube">
+            <img src="lib/images/youtube.png" alt="" class="contact-icon" width="40" height="40" />
+            <span class="tooltip" aria-hidden="true">YouTube</span>
+          </a>
+        </li>
+      </ul>
     </div>
-  </div>
+  </aside>
 
-  <!-- 网易云音乐 -->
-  <!-- <div id="music">
-      <iframe
-        loading="lazy"
-        frameborder="no"
-        border="0"
-        marginwidth="0"
-        marginheight="0"
-        width="298"
-        height="52"
-        src="//music.163.com/outchain/player?type=0&id=2520739691&auto=1&height=32"
-      >
-      </iframe>
-    </div> -->
-
-  <!-- 主程序 -->
-  <div id="productBrochure"></div>
   <!-- 联系方式弹出 -->
-  <script src="lib\js\contact.js" type="text/javascript"></script>
+  <script src="lib/js/contact.js"></script>
   <!-- jQuery  -->
-  <script src="lib/js/libs/jquery.min.js" type="text/javascript"></script>
+  <script src="lib/js/libs/jquery.min.js"></script>
   <!-- 翻页书主 Js 文件 -->
-  <script src="lib/js/flip.js" type="text/javascript"></script>
-  <!-- 翻页书主 Js 文件 -->
-  <script async="async">
+  <script src="lib/js/flip.js"></script>
+  <script>
     jQuery(document).ready(function () {
       // 可以使用在线资源（如果跨域使用，请确保文件启用了 CORS 访问）
       var pdf = 'lib/pdf/Product Catalog.pdf'
@@ -101,7 +84,7 @@
         enableDownload: true,
         singlePageMode: true,
       }
-      var flipBook = $('#productBrochure').flipBook(pdf, options)
+      $('#productBrochure').flipBook(pdf, options)
     })
   </script>
 </body>

@@ -10,6 +10,10 @@
 
 如果使用跨域 PDF 链接，请确保提供 PDF 的服务器允许跨域资源共享（CORS）。本地预览时请通过 HTTP 服务访问页面，而不是直接打开文件。
 
+### 浏览器支持
+
+页面使用现代 Web 平台能力：翻页控件使用原生 `<button>` 与 `CustomEvent`；联系方式弹出菜单使用原生 Popover API（`popover="auto"`、`popovertarget`、`:popover-open` 和 `@starting-style`）。不支持 Popover 的浏览器会自动回退到手动显隐逻辑，但滚动条标准样式与过渡动画会有轻微差异。
+
 ## 文件结构
 
 此翻页书插件基于 jQuery。集成时请保留 `lib` 目录及其内部结构：插件会根据 `flip.js` 的位置加载 PDF.js、worker、字体映射、图片和音效等资源。

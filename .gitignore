@@ -2,3 +2,10 @@
 .vscode
 skills-lock.json
 .agents/
+
+# dependencies & build outputs
+node_modules/
+dist/
+dist-lib/
+playwright-report/
+test-results/

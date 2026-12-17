@@ -40,7 +40,7 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 - PDF.js 按需分段请求 PDF，服务器需支持 HTTP Range（返回 `Accept-Ranges: bytes` 与 `206 Partial Content`）；本地开发与 `vite preview` 已通过 `vite.config.ts` 中的中间件声明。不支持 Range 的静态服务器会回退为完整下载。
 - 生产环境建议为 JS 与 PDF.js Worker 开启 gzip/brotli；`vite preview` 已自动压缩。
-- 默认画册 PDF 已压缩图片并移除重复的页面元数据；替换 `public/pdf/Product Catalog.pdf` 时建议保留线性化结构并压缩图片。
+- `npm run build` 会自动执行 `npm run optimize:pdf`（需要安装 [uv](https://docs.astral.sh/uv/)，首次运行会自动安装 PyMuPDF、Pillow、pikepdf），压缩并线性化 `public/pdf/Product Catalog.pdf`，再构建站点。更新画册时直接替换该 PDF 后重新运行 `npm run build` 即可；已优化的文件会通过元数据标记跳过重复压缩。也可单独运行 `npm run optimize:pdf`。
 
 ## 嵌入方式
 

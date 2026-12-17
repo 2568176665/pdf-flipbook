@@ -12,10 +12,12 @@ export interface BookShadowUniforms {
 
 const VERTEX_SHADER = /* glsl */ `
 out vec2 vUv;
+out float vScreenY;
 
 void main() {
   vUv = uv;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vScreenY = gl_Position.y / gl_Position.w;
 }
 `;
 
@@ -30,6 +32,7 @@ uniform float uStrength;
 uniform vec3 uShadowColor;
 
 in vec2 vUv;
+in float vScreenY;
 out vec4 fragColor;
 
 float sdRoundRect(vec2 p, vec2 halfSize, float radius) {
@@ -55,7 +58,7 @@ void main() {
     0.86,
     smoothstep(-uBookHalf.y * 1.2, uBookHalf.y * 0.9, shadowPoint.y)
   );
-  alpha *= verticalWeight;
+  alpha *= verticalWeight * (1.0 - smoothstep(0.92, 1.0, abs(vScreenY)));
 
   fragColor = vec4(uShadowColor, clamp(alpha, 0.0, 0.75));
 }

@@ -70,3 +70,29 @@ describe('FlipEngine helpers & CssFlipEngine', () => {
     expect(host.children.length).toBe(0);
   });
 });
+
+it('keeps the spine centered when consecutive flips recycle the resting sheets', () => {
+  let frame: FrameRequestCallback | undefined;
+  const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+    frame = callback;
+    return 1;
+  });
+  const engine = new CssFlipEngine(createCallbacks());
+  try {
+    const host = document.createElement('div');
+    engine.mount(host);
+    engine.resize(1000, 720);
+    engine.setDocumentInfo({
+      pageCount: 40, pageAspectRatio: 0.7, hardMode: 'none', duration: 700, stiffness: 1,
+    });
+    engine.gotoPage(9, true);
+    for (let i = 1; i <= 8; i++) {
+      engine.next();
+      frame?.(i * 16);
+      expect(engine.getSpreadLayouts()[1]?.x).toBeCloseTo(500);
+    }
+  } finally {
+    engine.dispose();
+    raf.mockRestore();
+  }
+});

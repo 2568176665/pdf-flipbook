@@ -202,16 +202,13 @@ export class CssFlipEngine implements FlipEngine {
     }
   }
 
-  public setZoom(zoom: number): void {
+  public setZoom(zoom: number, x = 0, y = 0): void {
     const nextZoom = clamp(zoom, this.minZoom, this.maxZoom);
     if (Math.abs(nextZoom - this.zoom) < 0.001) return;
+    const ratio = nextZoom / this.zoom;
+    this.panX = this.targetPanX = nextZoom === 1 ? 0 : x + (this.panX - x) * ratio;
+    this.panY = this.targetPanY = nextZoom === 1 ? 0 : y + (this.panY - y) * ratio;
     this.zoom = nextZoom;
-    if (this.zoom <= 1.001) {
-      this.zoom = 1;
-      this.targetPanX = 0;
-      this.targetPanY = 0;
-    }
-    this.computeBookDimensions();
     this.applyDomTransforms();
     this.callbacks.onZoomChange(this.zoom, this.minZoom, this.maxZoom);
     this.emitSpreadLayouts();
@@ -468,7 +465,10 @@ export class CssFlipEngine implements FlipEngine {
       slot.root.classList.toggle('fb-css-hard', slot.isHard);
 
       const targetProg = this.restingTargetForSheet(logicalSheet, activeSpread, isRtl);
-      setTurnTarget(slot, targetProg, canAnimate && !isNew);
+      // Keep the outer pool slots grounded so recycling a page during rapid
+      // turns never removes the last stationary sheet on either side.
+      const insidePool = Math.abs(slot.sheetIndex - activeSpread) < halfPool;
+      setTurnTarget(slot, targetProg, canAnimate && !isNew && insidePool);
 
       if (isNew || prevFront !== slot.frontPage) {
         this.paintSlotFace(slot.frontCanvas, slot.frontPage);
@@ -634,6 +634,7 @@ export class CssFlipEngine implements FlipEngine {
   private bindEvents(host: HTMLElement): void {
     const unbind = bindPageGestures(host, {
       pages: () => this.getSpreadLayouts(),
+      zoomAt: (factor, x, y) => this.setZoom(this.zoom * factor, x, y),
       zoomed: () => this.zoom > 1.01,
       pan: (dx, dy) => {
         const width = this.pageCssWidth * this.zoom * this.getVisiblePages().length;
@@ -673,16 +674,6 @@ export class CssFlipEngine implements FlipEngine {
         this.rafLoop.requestFrame();
       },
     });
-    host.addEventListener('wheel', this.onWheel, { passive: false });
-    this.unbindGestures = () => {
-      unbind();
-      host.removeEventListener('wheel', this.onWheel);
-    };
+    this.unbindGestures = unbind;
   }
-
-  private readonly onWheel = (e: WheelEvent): void => {
-    if (Math.abs(e.deltaY) < 1) return;
-    e.preventDefault();
-    this.zoomBy(e.deltaY < 0 ? 1 : -1);
-  };
 }

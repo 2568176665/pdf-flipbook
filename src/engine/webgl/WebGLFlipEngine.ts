@@ -37,7 +37,6 @@ interface SheetSlot {
 
 const SHEET_POOL_SIZE = 7;
 const BASE_PAGE_HEIGHT = 2.0;
-const BINDING_DEPTH = 0.024;
 const SHEET_THICKNESS = 0.008;
 const SEGMENT_X = 36;
 const SEGMENT_Y = 12;
@@ -83,8 +82,6 @@ export class WebGLFlipEngine implements FlipEngine {
   private readonly maxZoom = 3.2;
   private panX = 0;
   private panY = 0;
-  // Matches the online layout, where the book sits slightly above the vertical
-  // centre so the bottom toolbar never overlaps the lower page edge/shadow.
   private targetPanX = 0;
   private targetPanY = 0;
 
@@ -275,15 +272,14 @@ export class WebGLFlipEngine implements FlipEngine {
     this.rafLoop.requestFrame();
   }
 
-  public setZoom(zoom: number): void {
+  public setZoom(zoom: number, x = 0, y = 0): void {
     const nextZoom = clamp(zoom, this.minZoom, this.maxZoom);
     if (Math.abs(nextZoom - this.zoom) < 0.001) return;
+    // Pan is in world units. Preserve the point under the cursor as the camera moves.
+    const scale = this.worldPerPixel() * (this.zoom / nextZoom - 1);
+    this.panX = this.targetPanX = nextZoom === 1 ? 0 : this.panX + x * scale;
+    this.panY = this.targetPanY = nextZoom === 1 ? 0 : this.panY - y * scale;
     this.zoom = nextZoom;
-    if (this.zoom <= 1.001) {
-      this.zoom = 1;
-      this.targetPanX = 0;
-      this.targetPanY = 0;
-    }
     this.fitCamera();
     this.callbacks.onZoomChange(this.zoom, this.minZoom, this.maxZoom);
     this.emitSpreadLayouts();
@@ -369,11 +365,8 @@ export class WebGLFlipEngine implements FlipEngine {
       const minX = isRightSide ? 0 : -this.pageWidth;
       const maxX = isRightSide ? this.pageWidth : 0;
 
-      const depth = isRightSide ? 0 : BINDING_DEPTH;
-      const spine = this.bookCenterX + depth * 0.25;
-      const height = halfH * (1 + depth * 0.375);
-      const topLeft = this.projectLocalToScreen(minX + spine, height, -depth);
-      const bottomRight = this.projectLocalToScreen(maxX + spine, -height, -depth);
+      const topLeft = this.projectLocalToScreen(minX + this.bookCenterX, halfH, 0);
+      const bottomRight = this.projectLocalToScreen(maxX + this.bookCenterX, -halfH, 0);
 
       const x = Math.min(topLeft.x, bottomRight.x);
       const y = Math.min(topLeft.y, bottomRight.y);
@@ -592,7 +585,10 @@ export class WebGLFlipEngine implements FlipEngine {
       slot.mesh.visible = true;
 
       const targetProg = this.restingTargetForSheet(sheetNumber, activeSpread, isRtl);
-      setTurnTarget(slot, targetProg, canAnimate && !isNewAssignment);
+      // Keep the outer pool slots grounded so recycling a page during rapid
+      // turns never removes the last stationary sheet on either side.
+      const insidePool = Math.abs(slot.sheetIndex - activeSpread) < halfPool;
+      setTurnTarget(slot, targetProg, canAnimate && !isNewAssignment && insidePool);
       if (!canAnimate || isNewAssignment) {
         slot.cornerBias = 0;
         slot.targetCornerBias = 0;
@@ -681,6 +677,9 @@ export class WebGLFlipEngine implements FlipEngine {
     const totalSheets = this.getTotalSheets();
     let leftWeight = 0;
     let rightWeight = 0;
+    const order = this.direction === 'rtl' && this.pageMode !== 'single' ? -1 : 1;
+    let topLeft: SheetSlot | undefined;
+    let topRight: SheetSlot | undefined;
     let leftGrounded = 0;
     let rightGrounded = 0;
 
@@ -711,14 +710,14 @@ export class WebGLFlipEngine implements FlipEngine {
         shadowEdge = Math.cos(slot.progress * Math.PI);
       }
 
-      // Subtle Z layering so resting sheets stack neatly without z-fighting
+      // Only draw the exposed face of each stack and any sheets in flight.
+      if (slot.progress === 0 && (!topRight || order * (slot.sheetIndex - topRight.sheetIndex) < 0)) {
+        topRight = slot;
+      }
+      if (slot.progress === 1 && (!topLeft || order * (slot.sheetIndex - topLeft.sheetIndex) > 0)) {
+        topLeft = slot;
+      }
       const distFromSpread = Math.abs(slot.sheetIndex - this.currentSpreadIndex);
-      const bindingDepth = this.pageMode === 'single' ? 0 : BINDING_DEPTH * slot.progress;
-      const restingZ = -distFromSpread * 0.004 - bindingDepth;
-      slot.mesh.position.x = bindingDepth * 0.25;
-      slot.mesh.scale.y = 1 + bindingDepth * 0.375;
-      const activeLiftZ = turnFactor * 0.06;
-      slot.mesh.position.z = restingZ + activeLiftZ;
 
       // In single-page mode, fade turning sheet as it passes 90 degrees
       if (this.pageMode === 'single') {
@@ -747,6 +746,8 @@ export class WebGLFlipEngine implements FlipEngine {
     const facing = 1 - Math.abs(this.bookCenterX * 2 / this.pageWidth);
     for (const slot of this.sheets) {
       if (!slot.visible) continue;
+      slot.mesh.visible = (slot.progress > 0 && slot.progress < 1) ||
+        slot === topRight || (this.pageMode !== 'single' && slot === topLeft);
       slot.uniforms.uGutterStrength.value = facing;
       const isTurning = Math.sin(slot.progress * Math.PI) > 0.05;
       const side = slot.progress < 0.5 ? 1 : -1;
@@ -802,6 +803,11 @@ export class WebGLFlipEngine implements FlipEngine {
     this.animatingFlag = next;
   }
 
+  private worldPerPixel(): number {
+    if (!this.camera) return 0;
+    return 2 * this.camera.position.z * Math.tan(this.camera.fov * Math.PI / 360) / this.viewportHeight;
+  }
+
   private fitCamera(): void {
     if (!this.camera) return;
     const fovRad = (this.camera.fov * Math.PI) / 180;
@@ -838,10 +844,10 @@ export class WebGLFlipEngine implements FlipEngine {
   private bindEvents(host: HTMLElement): void {
     const unbind = bindPageGestures(host, {
       pages: () => this.getSpreadLayouts(),
+      zoomAt: (factor, x, y) => this.setZoom(this.zoom * factor, x, y),
       zoomed: () => this.zoom > 1.01,
       pan: (dx, dy) => {
-        if (!this.camera) return;
-        const worldScale = 2 * this.camera.position.z * Math.tan(this.camera.fov * Math.PI / 360) / this.viewportHeight;
+        const worldScale = this.worldPerPixel();
         const halfWidth = this.pageWidth * this.getVisiblePages().length / 2;
         const maxPanX = Math.max(0, halfWidth - (this.viewportWidth / 2 - 16) * worldScale);
         const maxPanY = Math.max(0, this.pageHeight / 2 - (this.viewportHeight / 2 - 16) * worldScale);
@@ -880,18 +886,8 @@ export class WebGLFlipEngine implements FlipEngine {
         this.rafLoop.requestFrame();
       },
     });
-    host.addEventListener('wheel', this.onWheel, { passive: false });
-    this.unbindGestures = () => {
-      unbind();
-      host.removeEventListener('wheel', this.onWheel);
-    };
+    this.unbindGestures = unbind;
   }
-
-  private readonly onWheel = (e: WheelEvent): void => {
-    if (Math.abs(e.deltaY) < 1) return;
-    e.preventDefault();
-    this.zoomBy(e.deltaY < 0 ? 1 : -1);
-  };
 }
 
 export { spreadIndexToPage };

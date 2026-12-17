@@ -62,7 +62,8 @@ vec3 deformPosition(vec3 p) {
   float tangent = angle + halfArc;
   float rx = chord * cos(angle) - p.z * sin(tangent);
   float rz = chord * sin(angle) + p.z * cos(tangent);
-  rz += uGutterStrength * (1.0 - midSin) * (0.015 * (1.0 - t) - 0.012 * t);
+  // Keep the hinge fixed while the outer edge lifts.
+  rz += uGutterStrength * (0.015 - 0.027 * t) + 0.06 * midSin * t;
 
   return vec3(rx, p.y, rz);
 }

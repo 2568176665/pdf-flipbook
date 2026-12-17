@@ -77,6 +77,7 @@ export function App() {
         duration={config.duration}
         cacheBudgetBytes={config.cacheBudgetBytes}
         maxDpr={config.maxDpr}
+        backgroundImage="/images/bg.webp"
         soundEnable={true}
         soundFile="/sound/turn2.mp3"
         enableDownload={true}

@@ -45,7 +45,7 @@ void main() {
   // Two-layer soft shadow: a tighter contact shadow right under the paper
   // block and a wide, heavily feathered ambient penumbra around it.
   float contact = 1.0 - smoothstep(-0.035, 0.06, d);
-  float penumbra = 1.0 - smoothstep(-0.06, 0.17, d);
+  float penumbra = 1.0 - smoothstep(-0.06, 0.24, d);
   float alpha = (contact * 0.42 + penumbra * 0.58) * uStrength;
 
   // Slightly denser toward the bottom (light from the upper left), matching
@@ -70,7 +70,7 @@ export function createBookShadowMaterial(): {
     uPlaneSize: { value: new THREE.Vector2(3, 2.5) },
     uShadowOffset: { value: new THREE.Vector2(0.015, -0.04) },
     uCornerRadius: { value: 0.025 },
-    uStrength: { value: 0.22 },
+    uStrength: { value: 0.32 },
     uShadowColor: { value: new THREE.Color('#05080f') },
   };
 

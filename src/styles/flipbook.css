@@ -19,12 +19,12 @@
   .fb-root {
     color-scheme: light dark;
 
-    --fb-bg-light: #e5e9ed;
-    --fb-bg-dark: #192029;
+    --fb-bg-light: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+    --fb-bg-dark: radial-gradient(circle at 50% 35%, #1f2735 0%, #0f131b 100%);
 
-    --fb-toolbar-bg-light: #ffffff;
-    --fb-toolbar-bg-dark: #28323e;
-    --fb-toolbar-shadow-light: rgba(28, 44, 61, 0.12);
+    --fb-toolbar-bg-light: rgba(185, 185, 185, 0.55);
+    --fb-toolbar-bg-dark: rgba(24, 29, 39, 0.78);
+    --fb-toolbar-shadow-light: rgba(134, 134, 134, 0.486);
     --fb-toolbar-shadow-dark: rgba(0, 0, 0, 0.55);
 
     --fb-fg-light: #181b20;
@@ -395,7 +395,8 @@
     width: max-content;
     border-radius: 14px;
     background-color: var(--fb-toolbar-bg);
-    box-shadow: 0 1px 2px var(--fb-border), 0 6px 18px var(--fb-toolbar-shadow);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 4px 10px var(--fb-toolbar-shadow);
     color: var(--fb-fg);
     max-width: calc(100% - 20px);
   }
@@ -437,7 +438,7 @@
     appearance: none;
     border: 0;
     padding: 0;
-    background: linear-gradient(#db3928, #db3928) left center no-repeat;
+    background: linear-gradient(var(--fb-fg), var(--fb-fg)) left center no-repeat;
     cursor: pointer;
     touch-action: none;
   }
@@ -458,7 +459,7 @@
     height: 13px;
     margin-top: -5px;
     border-radius: 50%;
-    background: #db3928;
+    background: var(--fb-fg);
   }
 
   .fb-scrubber::-moz-range-track {
@@ -468,7 +469,7 @@
 
   .fb-scrubber::-moz-range-thumb {
     border: 0;
-    background: #db3928;
+    background: var(--fb-fg);
   }
 
   .fb-toolbar .fb-zoom-level {
@@ -507,6 +508,7 @@
     align-items: center;
     justify-content: center;
     border-radius: 8px;
+    background-color: rgba(0, 0, 0, 0.04);
   }
 
   .fb-page-input {

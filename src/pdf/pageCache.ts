@@ -206,6 +206,7 @@ export class PageCacheManager {
     direction: Direction;
     pageCssWidth: number;
     pageCssHeight: number;
+    zoom?: number;
     deviceDpr?: number;
   }): void {
     if (this.disposed) return;
@@ -217,6 +218,7 @@ export class PageCacheManager {
       direction,
       pageCssWidth,
       pageCssHeight,
+      zoom = 1,
       deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
     } = params;
 
@@ -229,17 +231,31 @@ export class PageCacheManager {
       this.pinnedKeys.add(makeCacheKey(p, false));
     }
 
-    const dims = computeTextureDimensions(
-      pageCssWidth,
-      pageCssHeight,
+    // Only the visible spread needs zoom-resolution textures.
+    const dimensions = (scale: number) => computeTextureDimensions(
+      pageCssWidth * scale,
+      pageCssHeight * scale,
       deviceDpr,
       this.maxDpr,
       this.maxTextureSize,
     );
+    const base = dimensions(1);
+    const visible = zoom === 1 ? base : dimensions(zoom);
 
     for (const item of plan) {
+      const dims = currentSpreadPages.has(item.pageNumber) ? visible : base;
       const key = makeCacheKey(item.pageNumber, false);
       desiredKeys.add(key);
+
+      const activeJob = this.active.get(key);
+      if (activeJob) {
+        if (Math.abs(activeJob.targetWidth - dims.width) <= 48 &&
+            Math.abs(activeJob.targetHeight - dims.height) <= 48) {
+          activeJob.priority = item.priority;
+          continue;
+        }
+        this.cancelJob(key, activeJob);
+      }
 
       const cached = this.entries.get(key);
       if (cached) {
@@ -247,17 +263,12 @@ export class PageCacheManager {
           Math.abs(cached.width - dims.width) > 48 ||
           Math.abs(cached.height - dims.height) > 48;
         if (!needsResize) {
+          this.queue.delete(key);
           // Touch LRU entry so high-priority window pages stay hot
           this.entries.delete(key);
           this.entries.set(key, cached);
           continue;
         }
-      }
-
-      const activeJob = this.active.get(key);
-      if (activeJob) {
-        activeJob.priority = item.priority;
-        continue;
       }
 
       const existingQueued = this.queue.get(key);
@@ -288,13 +299,7 @@ export class PageCacheManager {
     // Cancel active non-thumbnail RenderTasks that are no longer needed (e.g. rapid flipping)
     for (const [key, job] of this.active) {
       if (!job.isThumbnail && !desiredKeys.has(key) && !job.cancelled) {
-        job.cancelled = true;
-        this.active.delete(key);
-        try {
-          job.task.cancel();
-        } catch {
-          // Ignore cancellation errors on already-finished tasks
-        }
+        this.cancelJob(key, job);
       }
     }
 
@@ -373,6 +378,16 @@ export class PageCacheManager {
   public revive(): void {
     this.disposed = false;
     this.clearAll();
+  }
+
+  private cancelJob(key: string, job: ActiveRenderJob): void {
+    job.cancelled = true;
+    this.active.delete(key);
+    try {
+      job.task.cancel();
+    } catch {
+      // PDF.js may have already finished the task.
+    }
   }
 
   private pumpQueue(): void {

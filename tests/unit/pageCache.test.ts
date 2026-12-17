@@ -219,3 +219,30 @@ describe('PageCacheManager', () => {
     cache.dispose();
   });
 });
+
+it('upgrades only visible pages on zoom and replaces stale in-flight sizes', async () => {
+  const cache = new PageCacheManager({ maxConcurrency: 6 });
+  const pending = createDeferred();
+  const cancel = vi.fn();
+  const sizes: number[][] = [];
+  cache.setExecutor({
+    renderPage(page, width, height) {
+      sizes.push([page, width]);
+      return {
+        task: { promise: pending.promise, cancel },
+        toBitmap: async () => ({ bitmap: createMockBitmap(), width, height }),
+      };
+    },
+  });
+  const window = {
+    activePage: 1, pageCount: 4, pageMode: 'single', direction: 'ltr',
+    pageCssWidth: 200, pageCssHeight: 300, deviceDpr: 1,
+  } as const;
+  cache.updatePrefetchWindow(window);
+  cache.updatePrefetchWindow({ ...window, zoom: 2 });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(sizes).toEqual([[1, 200], [2, 200], [3, 200], [4, 200], [1, 400]]);
+  pending.resolve();
+  await vi.waitFor(() => expect(cache.has(1)).toBe(true));
+  cache.dispose();
+});

@@ -30,6 +30,8 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 默认画册位于 `public/pdf/Product Catalog.pdf`。可通过 `/?engine=css&mode=double&theme=dark#page=3` 指定引擎、模式、主题和起始页。分享链接中的 `#page` 优先于查询参数 `page`。搜索和主题切换位于工具栏的“更多”菜单。
 
+双页模式下点击封面或右页前进，点击左页后退。单页模式下轻触页面左右半区切换前后页。横向滑动可以翻页，放大后拖动可平移画面。鼠标从文字上开始拖动可选择文本。
+
 运行 `npm run test:e2e -- -g "Visual regression"` 可单独对比视觉基准。Playwright 使用本地 Vite 开发服务器和测试生成的 PDF，在 1280 × 720 视口下检查 WebGL 的四档 DPR 和 CSS 降级引擎的 DPR 1，每组均覆盖明暗主题。仓库内的截图基准对应 Windows Chromium。
 
 ## 嵌入方式

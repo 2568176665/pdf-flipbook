@@ -139,6 +139,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
     const [isAnimating, setIsAnimating] = useState(false);
     const [cacheVersion, setCacheVersion] = useState(0);
 
+    const pageAspectRef = useRef(0.707);
     const engineRef = useRef<FlipEngine | null>(null);
     const pdfServiceRef = useRef<PdfService | null>(null);
     if (!pdfServiceRef.current) {
@@ -189,8 +190,10 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         const stageW = stageEl?.clientWidth || 800;
         const stageH = stageEl?.clientHeight || 600;
         const spreadCols = state.pageMode === 'single' ? 1 : 2;
-        const pageCssWidth = Math.max(240, (stageW / spreadCols) * 0.9 * state.zoom);
-        const pageCssHeight = Math.max(320, stageH * 0.9 * state.zoom);
+        const ratio = pageAspectRef.current;
+        const width = Math.min(stageW / spreadCols, stageH * ratio) * 0.9 * state.zoom;
+        const pageCssWidth = Math.max(1, width);
+        const pageCssHeight = pageCssWidth / ratio;
 
         pageCache.updatePrefetchWindow({
           activePage: page,
@@ -199,6 +202,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           direction: state.direction,
           pageCssWidth,
           pageCssHeight,
+          deviceDpr: Math.max(1.5, window.devicePixelRatio || 1),
         });
       },
       [pageCache, store],
@@ -338,6 +342,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
             store.getState().toggleSidebar('thumbnails');
           }
 
+          pageAspectRef.current = docMeta.aspectRatio;
           engine.setPageMode(initialMode);
           engine.setDocumentInfo({
             pageCount: docMeta.pageCount,

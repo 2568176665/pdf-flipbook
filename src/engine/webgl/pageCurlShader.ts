@@ -16,6 +16,7 @@ export interface PageCurlUniforms {
   uIsSingleMode: THREE.IUniform<number>;
   uOpacity: THREE.IUniform<number>;
   uShininess: THREE.IUniform<number>;
+  uShadowEdge: THREE.IUniform<number>;
   uShadowReceive: THREE.IUniform<number>;
   uGutterStrength: THREE.IUniform<number>;
   uLightDir: THREE.IUniform<THREE.Vector3>;
@@ -32,6 +33,7 @@ uniform float uCornerBias;
 uniform float uPageWidth;
 uniform float uPageHeight;
 uniform float uIsHard;
+uniform float uGutterStrength;
 
 out vec2 vUv;
 out vec3 vLocalNormal;
@@ -57,8 +59,8 @@ vec3 deformPosition(vec3 p) {
     // Soft paper curl: outer portion lags/leads smoothly and corners bend dynamically
     float flexCurve = sin(t * PI * 0.88);
     float cornerInfluence = uCornerBias * vNorm * (1.0 - t * 0.55) * 0.34;
-    float curlDir = (uProgress >= 0.5 ? -1.0 : 1.0);
-    curlOffset = (curlDir * flexCurve * uCurlStrength * 0.48 + cornerInfluence) * midSin;
+    float curlDir = -cos(baseTheta) * 0.88;
+    curlOffset = (curlDir * flexCurve * uCurlStrength * 0.6 + cornerInfluence) * midSin;
 
     // Gentle parabolic arch lifting away from the resting stack during curl
     waveLift = midSin * sin(t * PI) * (0.045 + uCurlStrength * 0.035) * uPageWidth;
@@ -74,6 +76,7 @@ vec3 deformPosition(vec3 p) {
   float radial = p.x;
   float rx = radial * cosT - p.z * sinT;
   float rz = radial * sinT + p.z * cosT + waveLift;
+  rz += uGutterStrength * (1.0 - midSin) * (0.015 * (1.0 - t) - 0.012 * t);
 
   // Subtle vertical foreshortening when curled strongly
   float ry = p.y;
@@ -134,6 +137,7 @@ uniform float uHasFrontMap;
 uniform float uHasBackMap;
 uniform float uOpacity;
 uniform float uShininess;
+uniform float uShadowEdge;
 uniform float uShadowReceive;
 uniform float uGutterStrength;
 uniform vec3 uLightDir;
@@ -193,25 +197,22 @@ void main() {
   // Soft, feathered inner-gutter occlusion (only for pages that face another
   // page). Single covers / single-page mode pass 0 so no hard spine band shows.
   float gutterShadow = mix(
-    1.0 - 0.26 * uGutterStrength,
+    1.0 - 0.16 * uGutterStrength,
     1.0,
-    smoothstep(0.0, 0.06, vPageT)
+    smoothstep(0.0, 0.045, vPageT)
   );
 
   // Diffuse & Blinn-Phong specular highlight on curled page
   float ndotl = max(dot(N, L), 0.0);
-  float lighting = 0.80 + 0.20 * ndotl;
+  float lighting = mix(1.0, 0.73 + 0.27 * ndotl, vCurlShade);
 
   float spec = pow(max(dot(N, H), 0.0), max(uShininess, 2.0));
-  float specMask = (isFront || isBack) ? 0.075 * (0.3 + 0.7 * vCurlShade) : 0.025;
+  float specMask = (isFront || isBack) ? 0.075 * vCurlShade : 0.025;
 
-  // Soft ambient shadow cast by a turning page onto the resting spread.
-  // Falls off gradually toward the outer edge instead of forming a hard band.
-  float castShadow = 1.0 - clamp(
-    uShadowReceive * (0.35 + 0.65 * (1.0 - smoothstep(0.02, 0.62, vPageT))) * 0.16,
-    0.0,
-    0.2
-  );
+  // The penumbra follows the projected edge across the receiving page.
+  float distanceToEdge = max(0.0, vPageT - uShadowEdge);
+  float castShadow = 1.0 - 0.44 * uShadowReceive * exp(-distanceToEdge * 6.0);
+  if (isBack) lighting *= 1.0 - 0.36 * vCurlShade * (0.35 + vPageT);
 
   vec3 lit = albedo * lighting * gutterShadow * castShadow + vec3(spec * specMask);
   fragColor = vec4(linearToSrgb(lit), uOpacity);
@@ -238,6 +239,7 @@ export function createPageCurlMaterial(
     uIsSingleMode: { value: 0 },
     uOpacity: { value: 1 },
     uShininess: { value: 24 },
+    uShadowEdge: { value: 0 },
     uShadowReceive: { value: 0 },
     uGutterStrength: { value: 0 },
     uLightDir: { value: new THREE.Vector3(-0.35, 0.55, 0.85).normalize() },

@@ -1,6 +1,6 @@
-import { bindPageGestures } from '../pageGestures';
 import * as THREE from 'three';
-import { stepTurn } from '../stepTurn';
+import { bindPageGestures } from '../pageGestures';
+import { advancePage, pageExtents, setTurnTarget } from '../stepTurn';
 import { RafLoop } from '../rafLoop';
 import {
   clamp,
@@ -28,6 +28,7 @@ interface SheetSlot {
   progress: number;
   targetProgress: number;
   velocity: number;
+  elapsed?: number;
   cornerBias: number;
   targetCornerBias: number;
   isHard: boolean;
@@ -36,6 +37,7 @@ interface SheetSlot {
 
 const SHEET_POOL_SIZE = 7;
 const BASE_PAGE_HEIGHT = 2.0;
+const BINDING_DEPTH = 0.024;
 const SHEET_THICKNESS = 0.008;
 const SEGMENT_X = 36;
 const SEGMENT_Y = 12;
@@ -83,12 +85,11 @@ export class WebGLFlipEngine implements FlipEngine {
   private panY = 0;
   // Matches the online layout, where the book sits slightly above the vertical
   // centre so the bottom toolbar never overlaps the lower page edge/shadow.
-  private readonly bookOffsetY = 0.061;
+  private readonly bookOffsetY = 0.0645;
   private targetPanX = 0;
   private targetPanY = 0;
 
   private bookCenterX = 0;
-  private targetBookCenterX = 0;
 
   private viewportWidth = 800;
   private viewportHeight = 600;
@@ -142,7 +143,7 @@ export class WebGLFlipEngine implements FlipEngine {
 
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 100);
+    this.camera = new THREE.PerspectiveCamera(24, width / height, 0.1, 100);
     this.camera.position.set(0, 0, 5.2);
     this.camera.lookAt(0, 0, 0);
 
@@ -368,8 +369,11 @@ export class WebGLFlipEngine implements FlipEngine {
       const minX = isRightSide ? 0 : -this.pageWidth;
       const maxX = isRightSide ? this.pageWidth : 0;
 
-      const topLeft = this.projectLocalToScreen(minX + this.bookCenterX, halfH, 0);
-      const bottomRight = this.projectLocalToScreen(maxX + this.bookCenterX, -halfH, 0);
+      const depth = isRightSide ? 0 : BINDING_DEPTH;
+      const spine = this.bookCenterX + depth * 0.25;
+      const height = halfH * (1 + depth * 0.375);
+      const topLeft = this.projectLocalToScreen(minX + spine, height, -depth);
+      const bottomRight = this.projectLocalToScreen(maxX + spine, -height, -depth);
 
       const x = Math.min(topLeft.x, bottomRight.x);
       const y = Math.min(topLeft.y, bottomRight.y);
@@ -525,24 +529,6 @@ export class WebGLFlipEngine implements FlipEngine {
     const activeSpread = clamp(this.currentSpreadIndex, 0, maxSpread);
     const isRtl = this.direction === 'rtl';
 
-    // Center the single-cover or single-page spread gracefully
-    if (this.pageMode === 'single') {
-      this.targetBookCenterX = -this.pageWidth * 0.5;
-    } else if (activeSpread === 0) {
-      this.targetBookCenterX = isRtl ? this.pageWidth * 0.5 : -this.pageWidth * 0.5;
-    } else if (
-      activeSpread === totalSheets &&
-      this.docInfo.pageCount % 2 === 0
-    ) {
-      this.targetBookCenterX = isRtl ? -this.pageWidth * 0.5 : this.pageWidth * 0.5;
-    } else {
-      this.targetBookCenterX = 0;
-    }
-
-    if (immediate) {
-      this.bookCenterX = this.targetBookCenterX;
-    }
-
     const prevSpread = prevSpreadIndex ?? activeSpread;
     const spreadDelta = activeSpread - prevSpread;
     // Only single-spread steps turn a physical sheet. Larger jumps snap.
@@ -606,22 +592,11 @@ export class WebGLFlipEngine implements FlipEngine {
       slot.mesh.visible = true;
 
       const targetProg = this.restingTargetForSheet(sheetNumber, activeSpread, isRtl);
-      slot.targetProgress = targetProg;
-
-      if (isNewAssignment) {
-        // Newly entering sheets start at rest on their final side.
-        slot.progress = targetProg;
-        slot.velocity = 0;
-        slot.cornerBias = 0;
-        slot.targetCornerBias = 0;
-      } else if (immediate || !canAnimate) {
-        slot.progress = targetProg;
-        slot.velocity = 0;
+      setTurnTarget(slot, targetProg, canAnimate && !isNewAssignment);
+      if (!canAnimate || isNewAssignment) {
         slot.cornerBias = 0;
         slot.targetCornerBias = 0;
       }
-      // Otherwise the slot already exists: the turning sheet keeps its current
-      // progress, and tick() drives it smoothly toward targetProgress.
     }
 
     const assignedSlots = new Set(assigned.values());
@@ -639,37 +614,17 @@ export class WebGLFlipEngine implements FlipEngine {
       slot.targetCornerBias = 0;
     }
 
-    this.updateShadowPlane(activeSpread, totalSheets, isRtl);
+    this.updateShadowPlane();
     this.assignTexturesToSheets();
   }
 
-  private updateShadowPlane(
-    activeSpread: number,
-    totalSheets: number,
-    isRtl: boolean,
-  ): void {
+  private updateShadowPlane(): void {
+    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single');
+    const shadowCenterX = (right - left) * this.pageWidth * 0.5;
+    this.bookCenterX = shift * this.pageWidth;
     if (!this.shadowPlane) return;
-
     const maxStackDepth = 0.045;
-
-    const isSingleCover = this.pageMode !== 'single' && activeSpread === 0;
-    const isSingleEnd =
-      this.pageMode !== 'single' &&
-      activeSpread === totalSheets &&
-      this.docInfo.pageCount % 2 === 0;
-
-    let shadowCenterX = 0;
-    let bookWidth = this.pageWidth * 2;
-    if (this.pageMode === 'single') {
-      shadowCenterX = this.pageWidth * 0.5;
-      bookWidth = this.pageWidth;
-    } else if (isSingleCover) {
-      shadowCenterX = isRtl ? -this.pageWidth * 0.5 : this.pageWidth * 0.5;
-      bookWidth = this.pageWidth;
-    } else if (isSingleEnd) {
-      shadowCenterX = isRtl ? this.pageWidth * 0.5 : -this.pageWidth * 0.5;
-      bookWidth = this.pageWidth;
-    }
+    const bookWidth = (left + right) * this.pageWidth;
 
     // The shadow plane is larger than the book so the shader can paint a soft,
     // feathered penumbra outside the paper edges (instead of a hard rectangle).
@@ -704,15 +659,6 @@ export class WebGLFlipEngine implements FlipEngine {
 
     let needsMoreFrames = false;
 
-    // Smooth book horizontal centering
-    const centerDiff = this.targetBookCenterX - this.bookCenterX;
-    if (Math.abs(centerDiff) > 0.0005) {
-      this.bookCenterX += centerDiff * Math.min(1, dt * 10);
-      needsMoreFrames = true;
-    } else {
-      this.bookCenterX = this.targetBookCenterX;
-    }
-
     // Smooth camera pan
     const panDiffX = this.targetPanX - this.panX;
     const panDiffY = this.targetPanY - this.panY;
@@ -725,21 +671,13 @@ export class WebGLFlipEngine implements FlipEngine {
       this.panY = this.targetPanY;
     }
 
-    this.bookGroup.position.x = this.bookCenterX + this.panX;
     this.bookGroup.position.y = this.panY + this.bookOffsetY;
 
     let anySheetMoving = false;
     let maxTurnFactor = 0;
+    let shadowEdge = 0;
     const durationSec = Math.max(0.18, this.docInfo.duration / 1000);
-    // Critically damped spring stiffness derived from configured duration
-    const omega = 7.5 / durationSec;
-    const activeSpread = this.currentSpreadIndex;
     const totalSheets = this.getTotalSheets();
-    const hasFacingPair =
-      this.pageMode !== 'single' &&
-      activeSpread >= 1 &&
-      activeSpread * 2 + 1 <= this.docInfo.pageCount;
-    const isRtl = this.direction === 'rtl';
     let leftWeight = 0;
     let rightWeight = 0;
     let leftGrounded = 0;
@@ -749,7 +687,7 @@ export class WebGLFlipEngine implements FlipEngine {
       if (!slot.visible) continue;
 
       if (slot !== this.draggingSheet) {
-        if (stepTurn(slot, omega, dt)) {
+        if (advancePage(slot, durationSec, dt)) {
           anySheetMoving = true;
           needsMoreFrames = true;
         }
@@ -767,11 +705,17 @@ export class WebGLFlipEngine implements FlipEngine {
       }
 
       const turnFactor = Math.sin(slot.progress * Math.PI);
-      if (turnFactor > maxTurnFactor) maxTurnFactor = turnFactor;
+      if (turnFactor > maxTurnFactor) {
+        maxTurnFactor = turnFactor;
+        shadowEdge = Math.cos(slot.progress * Math.PI);
+      }
 
       // Subtle Z layering so resting sheets stack neatly without z-fighting
       const distFromSpread = Math.abs(slot.sheetIndex - this.currentSpreadIndex);
-      const restingZ = -distFromSpread * 0.004;
+      const bindingDepth = this.pageMode === 'single' ? 0 : BINDING_DEPTH * slot.progress;
+      const restingZ = -distFromSpread * 0.004 - bindingDepth;
+      slot.mesh.position.x = bindingDepth * 0.25;
+      slot.mesh.scale.y = 1 + bindingDepth * 0.375;
       const activeLiftZ = turnFactor * 0.06;
       slot.mesh.position.z = restingZ + activeLiftZ;
 
@@ -782,42 +726,36 @@ export class WebGLFlipEngine implements FlipEngine {
         slot.uniforms.uOpacity.value = 1;
       }
 
-      // The spine/gutter occlusion only makes sense when two pages actually
-      // face each other. Covers and single-page mode keep a clean outer edge.
-      const grounded = slot.progress <= 0.001 || slot.progress >= 0.999;
-      const isTopRestingPage =
-        slot.sheetIndex === activeSpread || slot.sheetIndex === activeSpread - 1;
-      const gutterStrength = !grounded
-        ? this.pageMode === 'single'
-          ? 0.6
-          : 1.0
-        : hasFacingPair && isTopRestingPage
-          ? 1.0
-          : 0.0;
-      slot.uniforms.uGutterStrength.value = gutterStrength;
-
       slot.uniforms.uProgress.value = slot.progress;
       slot.uniforms.uCornerBias.value = slot.cornerBias;
       slot.mesh.renderOrder = Math.round(100 - distFromSpread * 2 + turnFactor * 50);
 
       const progress = clamp(slot.progress, 0, 1);
-      const leftness = isRtl ? 1 - progress : progress;
+      const leftness = progress;
       leftWeight += leftness;
       rightWeight += 1 - leftness;
       if (leftness >= 0.98) leftGrounded += 1;
       if (1 - leftness >= 0.98) rightGrounded += 1;
     }
 
+    this.updateShadowPlane();
+    this.bookGroup.position.x = this.bookCenterX + this.panX;
     this.updateStackMeshesFromProgress(leftWeight, rightWeight, leftGrounded, rightGrounded, totalSheets);
 
     // Apply subtle dynamic shadow on resting sheets while a sheet turns overhead
+    const facing = 1 - Math.abs(this.bookCenterX * 2 / this.pageWidth);
     for (const slot of this.sheets) {
       if (!slot.visible) continue;
+      slot.uniforms.uGutterStrength.value = facing;
       const isTurning = Math.sin(slot.progress * Math.PI) > 0.05;
-      slot.uniforms.uShadowReceive.value = isTurning ? 0 : maxTurnFactor;
+      const side = slot.progress < 0.5 ? 1 : -1;
+      slot.uniforms.uShadowEdge.value = Math.abs(shadowEdge);
+      slot.uniforms.uShadowReceive.value = isTurning
+        ? 0
+        : maxTurnFactor * clamp(0.5 + side * shadowEdge * 6, 0, 1);
     }
 
-    if (this.animatingFlag && !anySheetMoving && Math.abs(centerDiff) <= 0.0005) {
+    if (this.animatingFlag && !anySheetMoving) {
       this.setAnimating(false);
       this.callbacks.onFlipEnd(this.currentPage);
       this.emitSpreadLayouts();
@@ -852,11 +790,11 @@ export class WebGLFlipEngine implements FlipEngine {
     // slab there would look like an untextured page underneath the curl.
     this.leftStackMesh.visible = leftGrounded > 0;
     this.leftStackMesh.scale.set(this.pageWidth * 0.992, this.pageHeight * 0.992, leftDepth);
-    this.leftStackMesh.position.set(-this.pageWidth * 0.5, 0, -leftDepth * 0.5 - 0.012);
+    this.leftStackMesh.position.set(-this.pageWidth * 0.5, 0, -leftDepth * 0.5 - 0.055);
 
     this.rightStackMesh.visible = rightGrounded > 0;
     this.rightStackMesh.scale.set(this.pageWidth * 0.992, this.pageHeight * 0.992, rightDepth);
-    this.rightStackMesh.position.set(this.pageWidth * 0.5, 0, -rightDepth * 0.5 - 0.012);
+    this.rightStackMesh.position.set(this.pageWidth * 0.5, 0, -rightDepth * 0.5 - 0.055);
   }
 
   private setAnimating(next: boolean): void {
@@ -869,7 +807,7 @@ export class WebGLFlipEngine implements FlipEngine {
     const spreadWidth = this.pageMode === 'single' ? this.pageWidth : this.pageWidth * 2;
     const aspect = Math.max(0.2, this.viewportWidth / Math.max(1, this.viewportHeight));
 
-    const padFactor = 1.16;
+    const padFactor = 1.1613;
     const distV = (this.pageHeight * padFactor) / (2 * Math.tan(fovRad / 2));
     const distH = (spreadWidth * padFactor) / (2 * Math.tan(fovRad / 2) * aspect);
     const baseDist = Math.max(distV, distH);
@@ -920,6 +858,7 @@ export class WebGLFlipEngine implements FlipEngine {
         }
         const sheet = this.draggingSheet;
         sheet.progress = this.dragStartProgress === 0 ? amount : 1 - amount;
+        sheet.elapsed = undefined;
         sheet.velocity = 0;
         sheet.cornerBias = corner;
         this.rafLoop.requestFrame();

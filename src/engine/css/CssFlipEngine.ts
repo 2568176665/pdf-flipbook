@@ -1,5 +1,5 @@
 import { bindPageGestures } from '../pageGestures';
-import { stepTurn } from '../stepTurn';
+import { advancePage, pageExtents, setTurnTarget } from '../stepTurn';
 import { RafLoop } from '../rafLoop';
 import {
   clamp,
@@ -29,6 +29,7 @@ interface CssSheetSlot {
   progress: number;
   targetProgress: number;
   velocity: number;
+  elapsed?: number;
   isHard: boolean;
   visible: boolean;
 }
@@ -76,7 +77,6 @@ export class CssFlipEngine implements FlipEngine {
   private targetPanY = 0;
 
   private bookShiftX = 0;
-  private targetBookShiftX = 0;
   private bookOffsetY = -19;
 
   private draggingSheet: CssSheetSlot | null = null;
@@ -408,20 +408,6 @@ export class CssFlipEngine implements FlipEngine {
     const activeSpread = clamp(this.currentSpreadIndex, 0, maxSpread);
     const isRtl = this.direction === 'rtl';
 
-    if (this.pageMode === 'single') {
-      this.targetBookShiftX = -this.pageCssWidth * 0.5;
-    } else if (activeSpread === 0) {
-      this.targetBookShiftX = isRtl ? this.pageCssWidth * 0.5 : -this.pageCssWidth * 0.5;
-    } else if (activeSpread === maxSpread && this.docInfo.pageCount % 2 === 0) {
-      this.targetBookShiftX = isRtl ? -this.pageCssWidth * 0.5 : this.pageCssWidth * 0.5;
-    } else {
-      this.targetBookShiftX = 0;
-    }
-
-    if (immediate) {
-      this.bookShiftX = this.targetBookShiftX;
-    }
-
     const prevSpread = prevSpreadIndex ?? activeSpread;
     const canAnimate = !immediate && Math.abs(activeSpread - prevSpread) === 1;
 
@@ -483,15 +469,7 @@ export class CssFlipEngine implements FlipEngine {
       slot.root.classList.toggle('fb-css-hard', slot.isHard);
 
       const targetProg = this.restingTargetForSheet(logicalSheet, activeSpread, isRtl);
-      slot.targetProgress = targetProg;
-
-      if (isNew) {
-        slot.progress = targetProg;
-        slot.velocity = 0;
-      } else if (immediate || !canAnimate) {
-        slot.progress = targetProg;
-        slot.velocity = 0;
-      }
+      setTurnTarget(slot, targetProg, canAnimate && !isNew);
 
       if (isNew || prevFront !== slot.frontPage) {
         this.paintSlotFace(slot.frontCanvas, slot.frontPage);
@@ -512,26 +490,6 @@ export class CssFlipEngine implements FlipEngine {
       slot.progress = 0;
       slot.targetProgress = 0;
       slot.velocity = 0;
-    }
-
-    if (this.shadowEl) {
-      const isSingleVisible =
-        this.pageMode === 'single' ||
-        activeSpread === 0 ||
-        (activeSpread === maxSpread && this.docInfo.pageCount % 2 === 0);
-      this.shadowEl.style.width = isSingleVisible ? '50%' : '100%';
-      this.shadowEl.style.left =
-        this.pageMode === 'single'
-          ? '50%'
-          : activeSpread === 0
-            ? isRtl
-              ? '0%'
-              : '50%'
-            : activeSpread === maxSpread && this.docInfo.pageCount % 2 === 0
-              ? isRtl
-                ? '50%'
-                : '0%'
-              : '0%';
     }
   }
 
@@ -586,14 +544,6 @@ export class CssFlipEngine implements FlipEngine {
     if (this.disposed) return false;
     let needsMore = false;
 
-    const shiftDiff = this.targetBookShiftX - this.bookShiftX;
-    if (Math.abs(shiftDiff) > 0.25) {
-      this.bookShiftX += shiftDiff * Math.min(1, dt * 10);
-      needsMore = true;
-    } else {
-      this.bookShiftX = this.targetBookShiftX;
-    }
-
     const panDiffX = this.targetPanX - this.panX;
     const panDiffY = this.targetPanY - this.panY;
     if (Math.abs(panDiffX) > 0.25 || Math.abs(panDiffY) > 0.25) {
@@ -607,12 +557,11 @@ export class CssFlipEngine implements FlipEngine {
 
     let anyMoving = false;
     const durationSec = Math.max(0.18, this.docInfo.duration / 1000);
-    const omega = 7.5 / durationSec;
 
     for (const slot of this.sheets) {
       if (!slot.visible) continue;
       if (slot !== this.draggingSheet) {
-        if (stepTurn(slot, omega, dt)) {
+        if (advancePage(slot, durationSec, dt)) {
           anyMoving = true;
           needsMore = true;
         }
@@ -624,7 +573,7 @@ export class CssFlipEngine implements FlipEngine {
 
     this.applyDomTransforms();
 
-    if (this.animatingFlag && !anyMoving && Math.abs(shiftDiff) <= 0.25) {
+    if (this.animatingFlag && !anyMoving) {
       this.animatingFlag = false;
       this.callbacks.onFlipEnd(this.currentPage);
       this.emitSpreadLayouts();
@@ -636,14 +585,17 @@ export class CssFlipEngine implements FlipEngine {
   private applyDomTransforms(): void {
     if (!this.bookEl) return;
 
+    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single');
+    this.bookShiftX = shift * this.pageCssWidth;
+    if (this.shadowEl) {
+      this.shadowEl.style.width = (left + right) * 50 + '%';
+      this.shadowEl.style.left = (1 - left) * 50 + '%';
+    }
     this.bookEl.style.transform =
       `translate3d(${(this.bookShiftX * this.zoom + this.panX).toFixed(2)}px, ${(this.panY + this.bookOffsetY).toFixed(2)}px, 0) scale(${this.zoom.toFixed(4)})`;
 
     const activeSpread = this.currentSpreadIndex;
-    const hasFacingPair =
-      this.pageMode !== 'single' &&
-      activeSpread >= 1 &&
-      activeSpread * 2 + 1 <= this.docInfo.pageCount;
+    const facing = Math.min(left, right);
 
     for (const slot of this.sheets) {
       if (!slot.visible) continue;
@@ -664,9 +616,9 @@ export class CssFlipEngine implements FlipEngine {
       const grounded = slot.progress <= 0.001 || slot.progress >= 0.999;
       const isTopRestingPage =
         slot.sheetIndex === activeSpread || slot.sheetIndex === activeSpread - 1;
-      const showCrease = !grounded || (hasFacingPair && isTopRestingPage);
+      const showCrease = !grounded || (isTopRestingPage);
       const foldOpacity = (
-        showCrease ? (grounded ? 0.6 : 0.35 + turnFactor * 0.65) : 0
+        showCrease ? (grounded ? facing * 0.55 : 0.35 + turnFactor * 0.65) : 0
       ).toFixed(3);
       slot.frontShadow.style.opacity = foldOpacity;
       slot.backShadow.style.opacity = foldOpacity;
@@ -703,6 +655,7 @@ export class CssFlipEngine implements FlipEngine {
         }
         const sheet = this.draggingSheet;
         sheet.progress = this.dragStartProgress === 0 ? amount : 1 - amount;
+        sheet.elapsed = undefined;
         sheet.velocity = 0;
         this.rafLoop.requestFrame();
       },

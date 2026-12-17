@@ -271,6 +271,15 @@ test.describe('TextLayer, native dialog, and contact popover', () => {
     const contactPopup = page.locator('.fb-contact-popup:popover-open');
     await expect(contactPopup).toBeVisible();
     await expect(contactPopup.getByRole('link')).toHaveCount(5);
+    await expect(contactPopup.locator('a > svg[aria-hidden="true"]')).toHaveCount(5);
+    for (const [name, color] of Object.entries({
+      WhatsApp: 'rgb(37, 211, 102)',
+      LinkedIn: 'rgb(10, 102, 194)',
+      Facebook: 'rgb(8, 102, 255)',
+      YouTube: 'rgb(255, 0, 51)',
+    })) {
+      await expect(contactPopup.getByRole('link', { name }).locator('svg')).toHaveCSS('fill', color);
+    }
     await expect(contactPopup.getByText('Official website')).toBeVisible();
     await page.getByRole('button', { name: 'Contact Us' }).click();
     await expect(contactPopup).toBeHidden();

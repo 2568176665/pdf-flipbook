@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import type { IconType } from 'react-icons';
+import { FaFacebook, FaGlobe, FaLinkedin, FaWhatsapp, FaYoutube } from 'react-icons/fa6';
 
 interface ContactLinkItem {
   id?: string;
   href: string;
   label: string;
-  icon: string;
+  icon: IconType;
+  color?: string;
 }
 
 const CONTACT_LINKS: ContactLinkItem[] = [
@@ -12,28 +15,32 @@ const CONTACT_LINKS: ContactLinkItem[] = [
     id: 'whatsapp-link',
     href: 'https://api.whatsapp.com/send?phone=8613531717068',
     label: 'WhatsApp',
-    icon: '/images/whatsapp.svg',
+    icon: FaWhatsapp,
+    color: '#25D366',
   },
   {
     href: 'https://www.linkedin.com/company/greatwillgps/',
     label: 'LinkedIn',
-    icon: '/images/Linkedin.svg',
+    icon: FaLinkedin,
+    color: '#0A66C2',
   },
   {
     href: 'https://www.facebook.com/HuizhouGreatWillGPSDashcam',
     label: 'Facebook',
-    icon: '/images/facebook.svg',
+    icon: FaFacebook,
+    color: '#0866FF',
   },
   {
     id: 'website-link',
     href: 'https://greatwilliot.com/',
     label: 'Official website',
-    icon: '/images/website.png',
+    icon: FaGlobe,
   },
   {
     href: 'https://www.youtube.com/@GpsTrackerFactorySupplier',
     label: 'YouTube',
-    icon: '/images/youtube.png',
+    icon: FaYoutube,
+    color: '#FF0033',
   },
 ];
 
@@ -151,7 +158,7 @@ export function ContactPopover() {
                 rel="noopener noreferrer"
                 aria-label={item.label}
               >
-                <img src={item.icon} alt="" width={24} height={24} />
+                <item.icon size={24} color={item.color} aria-hidden="true" />
                 <span>{item.label}</span>
               </a>
             </li>

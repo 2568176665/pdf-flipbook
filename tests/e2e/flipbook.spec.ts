@@ -91,6 +91,44 @@ test.describe('Visual regression across fixed DPRs and themes', () => {
   }
 });
 
+test('WebGL keeps the landing sheet above the old page through the last frame', async ({ page }) => {
+  await setupFixturePdfRoute(page);
+  await page.clock.install();
+  await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&page=2&duration=705&contact=0');
+  await waitForViewerReady(page);
+  await expect(page.locator('.fb-root')).toHaveAttribute('data-engine', 'webgl');
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 500)));
+
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    await page.keyboard.press(key);
+    // 44 frames take 704 ms on Playwright's clock. Sample the solid part of
+    // the PDF header just before and after the old sheet is hidden.
+    await page.clock.runFor(704);
+    const clip = { x: key === 'ArrowRight' ? 530 : 940, y: 72, width: 65, height: 40 };
+    const landing = await page.screenshot({ clip });
+    await page.clock.runFor(48);
+    const settled = await page.screenshot({ clip });
+    const changedPixels = await page.evaluate(async ({ landing, settled }) => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      const readPixels = async (data: string) => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + data;
+        await img.decode();
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, img.width, img.height).data;
+      };
+      const before = await readPixels(landing);
+      const after = await readPixels(settled);
+      let changed = 0;
+      for (let i = 0; i < before.length; i += 4) {
+        if (Math.abs(before[i]! - after[i]!) > 20) changed++;
+      }
+      return changed;
+    }, { landing: landing.toString('base64'), settled: settled.toString('base64') });
+    expect(changedPixels, key).toBe(0);
+  }
+});
+
 test.describe('Rapid flipping, prefetch cancellation, and texture disposal', () => {
   test('rapidly flipping pages cancels obsolete prefetch renders and disposes textures cleanly', async ({
     page,

@@ -717,7 +717,6 @@ export class WebGLFlipEngine implements FlipEngine {
       if (slot.progress === 1 && (!topLeft || order * (slot.sheetIndex - topLeft.sheetIndex) > 0)) {
         topLeft = slot;
       }
-      const distFromSpread = Math.abs(slot.sheetIndex - this.currentSpreadIndex);
 
       // In single-page mode, fade turning sheet as it passes 90 degrees
       if (this.pageMode === 'single') {
@@ -728,7 +727,10 @@ export class WebGLFlipEngine implements FlipEngine {
 
       slot.uniforms.uProgress.value = slot.progress;
       slot.uniforms.uCornerBias.value = slot.cornerBias;
-      slot.mesh.renderOrder = Math.round(100 - distFromSpread * 2 + turnFactor * 50);
+      const distance = Math.abs(slot.sheetIndex - this.currentSpreadIndex);
+      slot.mesh.renderOrder = slot.progress > 0 && slot.progress < 1
+        ? Math.round(100 - distance * 2 + turnFactor * 50)
+        : 0;
 
       const progress = clamp(slot.progress, 0, 1);
       const leftness = progress;
@@ -746,8 +748,12 @@ export class WebGLFlipEngine implements FlipEngine {
     const facing = 1 - Math.abs(this.bookCenterX * 2 / this.pageWidth);
     for (const slot of this.sheets) {
       if (!slot.visible) continue;
-      slot.mesh.visible = (slot.progress > 0 && slot.progress < 1) ||
+      const inFlight = slot.progress > 0 && slot.progress < 1;
+      slot.mesh.visible = inFlight ||
         slot === topRight || (this.pageMode !== 'single' && slot === topLeft);
+      // Resting pages must not compete for depth with a nearly coplanar
+      // landing sheet. Only overlapping turns need depth between sheets.
+      slot.mesh.material.depthWrite = inFlight || !anySheetMoving;
       slot.uniforms.uGutterStrength.value = facing;
       const isTurning = Math.sin(slot.progress * Math.PI) > 0.05;
       const side = slot.progress < 0.5 ? 1 : -1;

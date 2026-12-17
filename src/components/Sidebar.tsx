@@ -12,7 +12,7 @@ interface SidebarProps {
   cacheVersion: number;
   onSelectPage: (page: number) => void;
   onSelectOutlineNode: (node: OutlineNode) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 interface ThumbnailRowProps {
@@ -159,18 +159,22 @@ export function Sidebar({
       aria-hidden={!isOpen}
       inert={!isOpen || undefined}
     >
-      <div className="fb-sidemenu-header">
-        <span>{title}</span>
-      </div>
+      {activeSidebar === 'outline' && (
+        <div className="fb-sidemenu-header">
+          <span>{title}</span>
+        </div>
+      )}
 
-      <button
-        type="button"
-        className="fb-sidemenu-close-tab"
-        aria-label={`Close ${title.toLowerCase()}`}
-        onClick={onClose}
-      >
-        <CloseIcon style={{ width: 15, height: 15 }} />
-      </button>
+      {onClose && (
+        <button
+          type="button"
+          className="fb-sidemenu-close-tab"
+          aria-label={`Close ${title.toLowerCase()}`}
+          onClick={onClose}
+        >
+          <CloseIcon style={{ width: 15, height: 15 }} />
+        </button>
+      )}
 
       <div className="fb-sidemenu-body">
         {activeSidebar === 'thumbnails' && (

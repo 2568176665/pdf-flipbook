@@ -599,7 +599,9 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           cacheVersion={cacheVersion}
           onSelectPage={handleGotoPage}
           onSelectOutlineNode={handleSelectOutlineNode}
-          onClose={() => store.getState().closeSidebar()}
+          onClose={controlsPosition === 'hide' || activeSidebar === 'outline'
+            ? store.getState().closeSidebar
+            : undefined}
         />
 
         {controlsPosition !== 'hide' && (

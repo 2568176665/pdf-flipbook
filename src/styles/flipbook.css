@@ -416,10 +416,6 @@
     display: none;
   }
 
-  .fb-root.fb-sidemenu-open .fb-toolbar {
-    left: calc(50% + var(--fb-sidemenu-width) / 2);
-  }
-
   .fb-btn {
     position: relative;
     display: inline-flex;
@@ -791,13 +787,18 @@
       padding-inline-start: 0;
     }
   }
+  @container flipbook (max-width: 1120px) {
+    .fb-controls-bottom .fb-sidemenu {
+      bottom: var(--fb-controls-space);
+    }
+
+    .fb-controls-top .fb-sidemenu {
+      top: calc(64px + env(safe-area-inset-top));
+    }
+  }
   @container flipbook (max-width: 940px) {
     .fb-scrub-control {
       display: none;
-    }
-
-    .fb-root.fb-sidemenu-open .fb-toolbar {
-      left: 50%;
     }
   }
 

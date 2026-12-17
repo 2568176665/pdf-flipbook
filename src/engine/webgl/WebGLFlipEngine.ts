@@ -292,15 +292,17 @@ export class WebGLFlipEngine implements FlipEngine {
   }
 
   public resize(width: number, height: number): void {
-    if (!this.renderer || !this.camera || this.disposed) return;
+    if (!this.renderer || !this.camera || !this.scene || this.disposed) return;
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.renderer.getPixelRatio() !== dpr) this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
     this.camera.aspect = this.viewportWidth / this.viewportHeight;
     this.fitCamera();
     this.emitSpreadLayouts();
-    this.rafLoop.requestFrame();
+    // ResizeObserver runs after RAF. Repaint the cleared drawing buffer before compositing.
+    this.renderer.render(this.scene, this.camera);
   }
 
   public setPageTexture(pageNumber: number, data: PageTextureData): void {

@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   ChevronsLeftIcon,
   ChevronsRightIcon,
+  CloseIcon,
   DownloadIcon,
   FullscreenIcon,
   GridIcon,
@@ -98,6 +99,8 @@ export function Toolbar({
   const [draftPage, setDraftPage] = useState(String(currentPage));
   const progress = (currentPage - 1) / Math.max(1, totalPages - 1);
   const [moreOpen, setMoreOpen] = useState(false);
+  const thumbnailsOpen = activeSidebar === 'thumbnails';
+  const thumbnailAction = thumbnailsOpen ? 'Close thumbnails' : 'Open thumbnails';
 
   useEffect(() => {
     setDraftPage(String(currentPage));
@@ -253,13 +256,13 @@ export function Toolbar({
 
       <button
         type="button"
-        className={`fb-btn ${activeSidebar === 'thumbnails' ? 'fb-active' : ''}`}
-        aria-label="Toggle Thumbnails"
-        aria-pressed={activeSidebar === 'thumbnails'}
-        title="Toggle Thumbnails"
+        className={`fb-btn ${thumbnailsOpen ? 'fb-active' : ''}`}
+        aria-label={thumbnailAction}
+        aria-expanded={thumbnailsOpen}
+        title={thumbnailAction}
         onClick={() => onToggleSidebar('thumbnails')}
       >
-        <GridIcon />
+        {thumbnailsOpen ? <CloseIcon /> : <GridIcon />}
       </button>
 
       <button

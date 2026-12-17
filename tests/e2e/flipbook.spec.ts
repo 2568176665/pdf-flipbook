@@ -129,6 +129,61 @@ test('WebGL keeps the landing sheet above the old page through the last frame', 
   }
 });
 
+test('thumbnail toggle stays in place and keeps the book painted during resize', async ({ page }) => {
+  await setupFixturePdfRoute(page);
+  await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&page=4&contact=0');
+  await waitForViewerReady(page);
+  const toggle = page.getByRole('button', { name: 'Open thumbnails' });
+  const original = await toggle.boundingBox();
+  const samples = await page.evaluateHandle(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('.fb-webgl-canvas')!;
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const alpha: number[] = [];
+    let width = canvas.width;
+    new ResizeObserver(() => {
+      if (canvas.width === width) return;
+      width = canvas.width;
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.drawImage(canvas, width * 0.6, canvas.height / 2, 1, 1, 0, 0, 1, 1);
+      alpha.push(ctx.getImageData(0, 0, 1, 1).data[3]!);
+    }).observe(canvas);
+    return alpha;
+  });
+  const viewport = page.locator('.fb-stage-viewport');
+  await toggle.click();
+  await expect(viewport).toHaveCSS('width', '1060px');
+  const opened = await samples.jsonValue();
+  expect(opened.length).toBeGreaterThan(0);
+  expect(Math.min(...opened)).toBe(255);
+  await expect(page.locator('.fb-sidemenu-header')).toBeHidden();
+  const close = page.getByRole('button', { name: 'Close thumbnails' });
+  expect(await close.boundingBox()).toEqual(original);
+  await close.click();
+  await expect(viewport).toHaveCSS('width', '1280px');
+  const all = await samples.jsonValue();
+  expect(all.length).toBeGreaterThan(opened.length);
+  expect(Math.min(...all)).toBe(255);
+  await expect(toggle).toBeVisible();
+});
+
+test('mobile thumbnail panel leaves the same toolbar target available to close it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setupFixturePdfRoute(page);
+  await page.goto('/?pdf=/test-fixture.pdf&engine=css&page=4');
+  await waitForViewerReady(page);
+  const toggle = page.getByRole('button', { name: 'Open thumbnails' });
+  const original = await toggle.boundingBox();
+  await toggle.click();
+  const panel = page.getByRole('complementary', { name: 'Thumbnails' });
+  await expect(panel).toBeVisible();
+  const close = page.getByRole('button', { name: 'Close thumbnails' });
+  expect(await close.boundingBox()).toEqual(original);
+  const bounds = await panel.boundingBox();
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(original!.y);
+  await close.click();
+  await expect(panel).toBeHidden();
+});
+
 test.describe('Rapid flipping, prefetch cancellation, and texture disposal', () => {
   test('rapidly flipping pages cancels obsolete prefetch renders and disposes textures cleanly', async ({
     page,

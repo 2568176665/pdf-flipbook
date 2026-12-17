@@ -1,94 +1,62 @@
-# <p align="center">PDF 翻页书</p>
+# PDF Flipbook
 
-<https://pdfflipbook.vercel.app> - 演示
+基于 **Vite + TypeScript（严格模式）+ React + pdfjs-dist + Three.js WebGL2** 构建的 3D PDF 翻页画册应用与可嵌入组件库，保留 CSS 3D 降级引擎、独立内存预算缓存与可访问性支持。
 
----
+## 技术架构
 
-## 文档
+- **构建与语言**：Vite + TypeScript 严格模式（`strict`、`noUncheckedIndexedAccess`）；支持应用构建、ESM 库模式（`vite.lib.config.ts`）以及 Web Component（`<pdf-flipbook>`）封装。
+- **应用外壳**：React 19 + 实例隔离的 Zustand store（仅管理当前页、跨页模式、缩放、主题、侧栏与弹窗开关等低频状态）。
+- **PDF 渲染**：`pdfjs-dist`（ESM + Web Worker），通过 `getDocument()`、`page.render()`、`RenderTask.cancel()` 渲染为 `ImageBitmap`，并挂载官方 `TextLayer` 与 `AnnotationLayer` 提供可选中文本、链接、表单与屏幕阅读器支持。
+- **3D 卷曲与降级引擎**：
+  - `WebGLFlipEngine`：Three.js WebGL2 + 自定义 GLSL `ShaderMaterial`（圆柱/贝塞尔卷曲变形、纸张厚度、高光、书脊/投射阴影与双面纹理映射）。
+  - `CssFlipEngine`：实现同一套 `FlipEngine` 接口的 CSS 3D 降级引擎，在低端设备或不支持 WebGL2 时自动降级。
+  - 统一由自写 `RafLoop`（`requestAnimationFrame` + clamped `deltaTime`）驱动翻页动画、拖拽回弹与惯性，React 不参与 60fps 更新。
+- **缓存与预取**：独立于 UI 的 `PageCacheManager`（LRU + 优先级队列：`当前跨页 > 下一跨页 > 再后两跨页 > 上一跨页 > 缩略图`），翻页动画期间持续预取，按真实纹理字节数计算预算并对高 DPR 设上限。
+- **样式与原生弹窗**：原生 CSS（`@layer`、CSS 变量、`light-dark()`、Container Queries）与原生 `<dialog closedby="any">` / `popover` 交互。
 
-### 问) PDF 中的翻页书页面不可见/显示异常
+## 常用命令
 
-如果使用跨域 PDF 链接，请确保提供 PDF 的服务器允许跨域资源共享（CORS）。本地预览时请通过 HTTP 服务访问页面，而不是直接打开文件。
-
-### 浏览器支持
-
-页面使用现代 Web 平台能力：翻页控件使用原生 `<button>` 与 `CustomEvent`；联系方式弹出菜单使用原生 Popover API（`popover="auto"`、`popovertarget`、`:popover-open` 和 `@starting-style`）。不支持 Popover 的浏览器会自动回退到手动显隐逻辑，但滚动条标准样式与过渡动画会有轻微差异。
-
-## 文件结构
-
-此翻页书插件基于 jQuery。集成时请保留 `lib` 目录及其内部结构：插件会根据 `flip.js` 的位置加载 PDF.js、worker、字体映射、图片和音效等资源。
-
-```text
-lib/
-├── css/
-│   ├── main.css
-│   ├── themify-icons.min.css
-│   └── gr.css                    # 项目页面样式
-├── fonts/                        # 图标字体
-├── images/                       # 背景图、加载图及 PDF.js 图片
-├── js/
-│   ├── flip.js
-│   ├── contact.js                # 项目页面的联系方式脚本
-│   └── libs/                     # jQuery、PDF.js、worker、Three.js 等
-│       └── cmaps/                # PDF 字体映射
-├── pdf/
-│   └── Product Catalog.pdf       # 示例 PDF
-└── sound/                        # 翻页音效
+```bash
+npm install
+npm run dev          # 启动本地开发服务器
+npm run typecheck    # TypeScript 严格类型检查
+npm run build        # 类型检查并构建应用产物到 dist/
+npm run build:lib    # 构建库与 Web Component 产物到 dist-lib/
+npm test             # 运行 Vitest 单元测试
+npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 ```
 
-## 集成示例
+## 阅读与视觉回归
 
-以下示例假设 HTML 文件与 `lib` 目录位于同一级。通过 HTTP 服务打开该页面，插件会自动从 `lib` 加载所需资源。可将 PDF 路径替换为自己的文件或支持 CORS 的地址。
+默认画册位于 `public/pdf/Product Catalog.pdf`。可通过 `/?engine=css&mode=double&theme=dark#page=3` 指定引擎、模式、主题和起始页。分享链接中的 `#page` 优先于查询参数 `page`。搜索和主题切换位于工具栏的“更多”菜单。
+
+运行 `npm run test:e2e -- -g "Visual regression"` 可单独对比视觉基准。Playwright 使用本地 Vite 开发服务器和测试生成的 PDF，在 1280 × 720 视口下检查 WebGL 的四档 DPR 和 CSS 降级引擎的 DPR 1，每组均覆盖明暗主题。仓库内的截图基准对应 Windows Chromium。
+
+## 嵌入方式
+
+先运行 `npm run build:lib`。以下示例使用支持 ESM 的打包工具，路径相对于项目根目录。宿主项目需安装 React、React DOM、Three.js 和 pdfjs-dist，并提供 `public/cmaps/`、`public/images/` 和 `public/sound/` 对应的静态资源。组件容器需设置高度。
+
+### React 组件
+
+```tsx
+import { FlipbookViewer } from './dist-lib/pdf-flipbook.js';
+import './dist-lib/pdf-flipbook.css';
+
+<FlipbookViewer
+  source="/pdf/Product Catalog.pdf"
+  engine="auto"
+  theme="light"
+  maxDpr={2}
+/>
+```
+
+### Web Component
 
 ```html
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PDF 翻页书</title>
-  <link href="lib/css/main.css" rel="stylesheet">
-  <link href="lib/css/themify-icons.min.css" rel="stylesheet">
-</head>
-<body>
-  <div id="productBrochure"></div>
+<script type="module">
+  import { registerFlipbookElement } from './dist-lib/pdf-flipbook-element.js';
+  registerFlipbookElement();
+</script>
 
-  <script src="lib/js/libs/jquery.min.js"></script>
-  <script src="lib/js/flip.js"></script>
-  <script>
-    jQuery(document).ready(function () {
-      var pdf = 'lib/pdf/Product Catalog.pdf'
-      var options = {
-        height: 2000,
-        duration: 700,
-        backgroundImage: 'lib/images/bg.webp',
-        soundEnable: true,
-        useTouch: true,
-        enableDownload: true,
-        singlePageMode: true,
-      }
-      $('#productBrochure').flipBook(pdf, options)
-    })
-  </script>
-</body>
-</html>
+<pdf-flipbook src="/pdf/Product Catalog.pdf" engine="auto" theme="light"></pdf-flipbook>
 ```
-
-仓库中的 `index.html` 使用相同的初始化方式，并额外引入 `lib/css/gr.css` 和 `lib/js/contact.js` 来展示项目的联系方式。
-
----
-
-### 贡献者
-
-- [@HiIamChaitanya](https://www.github.com/HiIamChaitanya)
-
----
-
-### 致谢
-
-- [pdf.js]()
-- [three.js]()
-- [jquery]()
-- [dflip]()
-
----

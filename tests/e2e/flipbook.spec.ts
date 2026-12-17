@@ -1,0 +1,185 @@
+import { expect, test, type Page } from '@playwright/test';
+import { buildSamplePdf } from './helpers/createTestPdf';
+
+const SAMPLE_PDF = buildSamplePdf(8);
+
+async function setupFixturePdfRoute(page: Page) {
+  await page.route('**/test-fixture.pdf', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/pdf',
+      headers: {
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+      },
+      body: SAMPLE_PDF,
+    });
+  });
+}
+
+async function waitForViewerReady(page: Page) {
+  await page.waitForSelector('.fb-root[data-total-pages="8"]');
+  await page.waitForSelector('.fb-loading-pill', { state: 'detached' });
+  // Allow initial WebGL/CSS page texture upload and animation settle
+  await page.waitForTimeout(450);
+}
+
+const DPRS = [1, 1.25, 1.5, 2] as const;
+const THEMES = ['light', 'dark'] as const;
+
+test.describe('Visual regression across fixed DPRs and themes', () => {
+  for (const dpr of DPRS) {
+    for (const theme of THEMES) {
+      test(`WebGL2 spread screenshot at DPR=${dpr}, theme=${theme}`, async ({ browser }) => {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 720 },
+          deviceScaleFactor: dpr,
+        });
+        const page = await context.newPage();
+        const errors: string[] = [];
+        page.on('pageerror', (err) => errors.push(err.message));
+        page.on('console', (msg) => {
+          if (msg.type() === 'error') errors.push(msg.text());
+        });
+
+        await setupFixturePdfRoute(page);
+        await page.goto(
+          `/?pdf=/test-fixture.pdf&engine=webgl&theme=${theme}&page=2&duration=180&contact=0`,
+        );
+        await waitForViewerReady(page);
+
+        await expect(page.locator('.fb-root')).toHaveAttribute('data-engine', 'webgl');
+        await expect(page.locator('.fb-root')).toHaveAttribute('data-theme', theme);
+        await expect(page.locator('.fb-root')).toHaveAttribute('data-page', '2');
+
+        await expect(page).toHaveScreenshot(`webgl-dpr-${dpr}-${theme}.png`);
+        expect(errors).toEqual([]);
+        await context.close();
+      });
+    }
+  }
+
+  for (const theme of THEMES) {
+    test(`CSS 3D fallback spread screenshot, theme=${theme}`, async ({ browser }) => {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 720 },
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (err) => errors.push(err.message));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') errors.push(msg.text());
+      });
+
+      await setupFixturePdfRoute(page);
+      await page.goto(
+        `/?pdf=/test-fixture.pdf&engine=css&theme=${theme}&duration=180&contact=0#page=2`,
+      );
+      await waitForViewerReady(page);
+
+      await expect(page.locator('.fb-root')).toHaveAttribute('data-engine', 'css');
+      await expect(page.locator('.fb-root')).toHaveAttribute('data-page', '2');
+      await expect(page).toHaveScreenshot(`css-dpr-1-${theme}.png`);
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Search' }).click();
+      await expect(page.locator('.fb-search-dialog')).toBeVisible();
+      await expect(page.locator('.fb-popover-menu')).toBeHidden();
+      expect(errors).toEqual([]);
+      await context.close();
+    });
+  }
+});
+
+test.describe('Rapid flipping, prefetch cancellation, and texture disposal', () => {
+  test('rapidly flipping pages cancels obsolete prefetch renders and disposes textures cleanly', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    await setupFixturePdfRoute(page);
+    // Tight 2 MB cache budget forces LRU eviction + GPU texture disposal across 8 pages
+    await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&budgetMb=2&duration=120&contact=0');
+    await waitForViewerReady(page);
+
+    // Rapid consecutive flips forward then backward
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(35);
+    }
+    await page.waitForTimeout(350);
+
+    const forwardPage = await page.locator('.fb-root').getAttribute('data-page');
+    expect(Number(forwardPage)).toBeGreaterThanOrEqual(5);
+
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForTimeout(35);
+    }
+    await page.waitForTimeout(350);
+
+    const statsAfterFlips = await page.evaluate(() => {
+      const handle = (window as unknown as { __FLIPBOOK_HANDLE__?: { getCacheStats: () => unknown } })
+        .__FLIPBOOK_HANDLE__;
+      return handle?.getCacheStats() as { usedBytes: number; maxBudgetBytes: number } | undefined;
+    });
+    expect(statsAfterFlips).toBeDefined();
+    expect(statsAfterFlips!.usedBytes).toBeLessThanOrEqual(statsAfterFlips!.maxBudgetBytes);
+
+    // Dispose engine & release all WebGL textures and ImageBitmaps without errors
+    const statsAfterDispose = await page.evaluate(() => {
+      const handle = (
+        window as unknown as {
+          __FLIPBOOK_HANDLE__?: { dispose: () => void; getCacheStats: () => unknown };
+        }
+      ).__FLIPBOOK_HANDLE__;
+      handle?.dispose();
+      return handle?.getCacheStats() as { usedBytes: number; entryCount: number } | undefined;
+    });
+
+    expect(statsAfterDispose?.usedBytes).toBe(0);
+    expect(statsAfterDispose?.entryCount).toBe(0);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('TextLayer, native dialog, and contact popover', () => {
+  test('renders selectable PDF TextLayer and opens/closes native dialogs and popovers', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text());
+    });
+
+    await setupFixturePdfRoute(page);
+    await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&page=2&duration=120');
+    await waitForViewerReady(page);
+
+    // TextLayer should contain selectable PDF text for settled page 2
+    await expect(page.locator('.textLayer').first()).toContainText(
+      'Great-Will Flipbook Test Text - Page 2',
+    );
+
+    // Open and dismiss native Share <dialog>
+    await page.getByRole('button', { name: 'Share' }).click();
+    const shareDialog = page.locator('dialog.fb-dialog[open]');
+    await expect(shareDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(shareDialog).toBeHidden();
+
+    // Open and dismiss Contact popover
+    await page.getByRole('button', { name: 'Contact Us' }).click();
+    const contactPopup = page.locator('.fb-contact-popup:popover-open');
+    await expect(contactPopup).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(contactPopup).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+});

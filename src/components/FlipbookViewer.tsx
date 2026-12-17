@@ -9,9 +9,15 @@ import {
   useState,
 } from 'react';
 import { useStore } from 'zustand';
-import { createFlipEngine } from '../engine/createFlipEngine';
+import { createMountedFlipEngine } from '../engine/createFlipEngine';
 import { resolveEngineKind } from '../engine/detectEngine';
-import type { FlipEngine, SpreadSlotLayout } from '../engine/types';
+import {
+  getMaxSpreadIndex,
+  pageToSpreadIndex,
+  type FlipEngine,
+  type SpreadSlotLayout,
+} from '../engine/types';
+import { getNextDocumentSpreadPage } from '../engine/stepTurn';
 import { PageCacheManager } from '../pdf/pageCache';
 import { PdfService } from '../pdf/pdfService';
 import { createFlipbookStore } from '../store/flipbookStore';
@@ -57,6 +63,33 @@ function resolveAutoPageMode(
   return containerWidth < 680 ? 'single' : 'double';
 }
 
+// Keyboard ownership stays with the focused or most recently interacted
+// viewer. A single viewer acts as the default owner only when focus is on the
+// page body, so host inputs and controls outside the viewer keep their keys.
+const viewerTokens = new Set<symbol>();
+let activeViewerToken: symbol | null = null;
+
+function isInteractiveHostTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'a[href], button, input, textarea, select, summary, dialog, [popover], [contenteditable="true"], [role="button"], [role="link"]',
+    ),
+  );
+}
+
+function isFocusedWithinViewer(root: HTMLElement | null): boolean {
+  if (!root) return false;
+  let node: Element | null = document.activeElement;
+  while (node) {
+    if (node === root || root.contains(node)) return true;
+    const inner: Element | null = (node as HTMLElement).shadowRoot?.activeElement ?? null;
+    if (inner && (inner === root || root.contains(inner))) return true;
+    node = inner;
+  }
+  return false;
+}
+
 export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
   function FlipbookViewer(props, ref) {
     const {
@@ -77,6 +110,8 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       enableDownload = true,
       search = true,
       enableAnnotation = true,
+      scrollWheel = true,
+      zoomRatio = 1.25,
       maxDpr = 2,
       maxTextureSize = 2048,
       cacheBudgetBytes = 96 * 1024 * 1024,
@@ -137,7 +172,20 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
     const [spreadLayouts, setSpreadLayouts] = useState<SpreadSlotLayout[]>([]);
     const [isAnimating, setIsAnimating] = useState(false);
-    const [cacheVersion, setCacheVersion] = useState(0);
+    const [documentVersion, setDocumentVersion] = useState(0);
+    const [pageRenderError, setPageRenderError] = useState<{
+      pageNumber: number;
+      message: string;
+    } | null>(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const [pageLayerAttempt, setPageLayerAttempt] = useState(0);
+    const documentEpochRef = useRef(0);
+    const lifecycleRef = useRef<(() => void) | null>(null);
+    const viewerTokenRef = useRef<symbol | null>(null);
+    if (!viewerTokenRef.current) {
+      viewerTokenRef.current = Symbol('flipbook-viewer');
+    }
+    const viewerToken = viewerTokenRef.current;
 
     const pageAspectRef = useRef(0.707);
     const engineRef = useRef<FlipEngine | null>(null);
@@ -159,16 +207,27 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           }
         },
         onPageReady: (entry) => {
-          if (entry.isThumbnail) {
-            setCacheVersion((v) => v + 1);
-          } else {
+          if (!entry.isThumbnail) {
+            setPageRenderError((prev) =>
+              prev && prev.pageNumber === entry.pageNumber ? null : prev,
+            );
             engineRef.current?.setPageTexture(entry.pageNumber, {
               pageNumber: entry.pageNumber,
               width: entry.width,
               height: entry.height,
               bitmap: entry.bitmap,
+              aspectRatio: entry.width / Math.max(1, entry.height),
             });
           }
+        },
+        onPageError: (failure) => {
+          setPageRenderError({
+            pageNumber: failure.pageNumber,
+            message:
+              failure.error instanceof Error
+                ? failure.error.message
+                : 'Unable to render this page.',
+          });
         },
       });
     }
@@ -179,8 +238,17 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       onReady,
       soundEnable,
       soundFile,
+      pageModeOption,
+      openPage,
     });
-    latestPropsRef.current = { onPageChange, onReady, soundEnable, soundFile };
+    latestPropsRef.current = {
+      onPageChange,
+      onReady,
+      soundEnable,
+      soundFile,
+      pageModeOption,
+      openPage,
+    };
 
     const schedulePrefetch = useCallback(
       (page: number) => {
@@ -195,6 +263,8 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         const pageCssWidth = Math.max(1, width);
         const pageCssHeight = pageCssWidth / ratio;
 
+        const deviceDpr =
+          typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
         pageCache.updatePrefetchWindow({
           activePage: page,
           pageCount: state.totalPages,
@@ -203,7 +273,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           pageCssWidth,
           pageCssHeight,
           zoom: state.zoom,
-          deviceDpr: Math.max(1.5, window.devicePixelRatio || 1),
+          deviceDpr: Math.max(1.5, deviceDpr),
         });
       },
       [pageCache, store],
@@ -244,67 +314,133 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
       let disposed = false;
       let zoomTimer: number | undefined;
+      let engine: FlipEngine | null = null;
+      let resizeObserver: ResizeObserver | null = null;
+      const documentEpoch = ++documentEpochRef.current;
+      const isCurrent = () => !disposed && documentEpoch === documentEpochRef.current;
+
+      const release = () => {
+        if (disposed) return;
+        disposed = true;
+        if (documentEpochRef.current === documentEpoch) {
+          documentEpochRef.current++;
+        }
+        window.clearTimeout(zoomTimer);
+        host.classList.remove('fb-zooming');
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+        pageCache.dispose();
+        if (engine) {
+          if (engineRef.current === engine) {
+            engineRef.current = null;
+          }
+          try {
+            engine.dispose();
+          } catch {
+            // A partially mounted engine may already be disposed.
+          }
+          engine = null;
+        } else if (engineRef.current) {
+          engineRef.current = null;
+        }
+        void pdfService.dispose();
+      };
+      lifecycleRef.current = release;
+
+      setDocumentVersion(documentEpoch);
+      setPageRenderError(null);
+      setSpreadLayouts([]);
+      setIsAnimating(false);
+      const stateAtMount = store.getState();
+      if (stateAtMount.totalPages > 0 || stateAtMount.documentTitle || stateAtMount.errorMessage) {
+        stateAtMount.resetDocument();
+      }
       // React StrictMode runs mount → cleanup → mount in development. The
       // ref-held cache/service instances may have been disposed by the first
       // cleanup; revive them so rendering and prefetching become functional
       // again on the second mount.
       pageCache.revive();
 
-      const engine = createFlipEngine(preferredEngine, {
-        onPageChange: (page) => {
-          if (disposed) return;
-          store.getState().setCurrentPage(page);
-          latestPropsRef.current.onPageChange?.(page, store.getState().totalPages);
-        },
-        onFlipStart: () => {
-          if (disposed) return;
-          setIsAnimating(true);
-          playTurnSound();
-        },
-        onFlipEnd: () => {
-          if (disposed) return;
-          setIsAnimating(false);
-          if (engineRef.current) {
-            setSpreadLayouts(engineRef.current.getSpreadLayouts());
-          }
-        },
-        onZoomChange: (z, minZ, maxZ) => {
-          if (disposed) return;
-          store.getState().setZoomState(z, minZ, maxZ);
-          // Reuse the current textures during a wheel burst. Rebuild PDF layers once at rest.
-          host.classList.add('fb-zooming');
-          window.clearTimeout(zoomTimer);
-          zoomTimer = window.setTimeout(() => {
-            zoomTimer = undefined;
-            host.classList.remove('fb-zooming');
-            setSpreadLayouts(engine.getSpreadLayouts());
-            schedulePrefetch(store.getState().currentPage);
-          }, 160);
-        },
-        onRequestPages: () => {
-          if (disposed) return;
-          schedulePrefetch(store.getState().currentPage);
-        },
-        onSpreadLayoutChange: (layouts) => {
-          if (disposed || zoomTimer !== undefined) return;
-          setSpreadLayouts(layouts);
-        },
-      });
+      try {
+        engine = createMountedFlipEngine(
+          preferredEngine,
+          {
+            onPageChange: (page) => {
+              if (!isCurrent()) return;
+              store.getState().setCurrentPage(page);
+              latestPropsRef.current.onPageChange?.(page, store.getState().totalPages);
+            },
+            onFlipStart: () => {
+              if (!isCurrent()) return;
+              setIsAnimating(true);
+              playTurnSound();
+            },
+            onFlipEnd: () => {
+              if (!isCurrent()) return;
+              setIsAnimating(false);
+              if (engine) {
+                setSpreadLayouts(engine.getSpreadLayouts());
+              }
+            },
+            onZoomChange: (z, minZ, maxZ) => {
+              if (!isCurrent()) return;
+              store.getState().setZoomState(z, minZ, maxZ);
+              // Reuse the current textures during a wheel burst. Rebuild PDF layers once at rest.
+              host.classList.add('fb-zooming');
+              window.clearTimeout(zoomTimer);
+              zoomTimer = window.setTimeout(() => {
+                zoomTimer = undefined;
+                host.classList.remove('fb-zooming');
+                if (!isCurrent() || !engine) return;
+                setSpreadLayouts(engine.getSpreadLayouts());
+                schedulePrefetch(store.getState().currentPage);
+              }, 160);
+            },
+            onRequestPages: () => {
+              if (!isCurrent()) return;
+              schedulePrefetch(store.getState().currentPage);
+            },
+            onSpreadLayoutChange: (layouts) => {
+              if (!isCurrent() || zoomTimer !== undefined) return;
+              setSpreadLayouts(layouts);
+            },
+          },
+          host,
+        );
+      } catch (err) {
+        if (!disposed) {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to initialize the flipbook renderer.';
+          store.getState().setError(msg);
+        }
+        release();
+        return;
+      }
 
-      engineRef.current = engine;
-      store.getState().setEngineKind(engine.kind);
-      engine.mount(host);
-      engine.setTheme(store.getState().resolvedTheme);
-      engine.setDirection(store.getState().direction);
+      if (!engine) {
+        release();
+        return;
+      }
+      const activeEngine = engine;
+      engineRef.current = activeEngine;
+      store.getState().setEngineKind(activeEngine.kind);
+      activeEngine.setTheme(store.getState().resolvedTheme);
+      activeEngine.setDirection(store.getState().direction);
+      activeEngine.setGestureOptions({ scrollWheel, zoomRatio });
 
-      const resizeObserver = new ResizeObserver((entries) => {
-        if (disposed) return;
+      resizeObserver = new ResizeObserver((entries) => {
+        if (!isCurrent() || !engine) return;
         const entry = entries[0];
         if (!entry) return;
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
           engine.resize(width, height);
-          if (pageModeOption === 'auto' && store.getState().totalPages > 0) {
+          if (
+            latestPropsRef.current.pageModeOption === 'auto' &&
+            store.getState().totalPages > 0
+          ) {
             const autoMode = resolveAutoPageMode(
               'auto',
               width,
@@ -326,14 +462,15 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       (async () => {
         try {
           const docMeta = await pdfService.load(source, cMapUrl);
-          if (disposed) return;
+          if (!isCurrent() || !engine) return;
 
           const initialMode = resolveAutoPageMode(
-            pageModeOption,
+            latestPropsRef.current.pageModeOption,
             host.clientWidth || 800,
             docMeta.pageCount,
           );
-          const initialPage = Math.min(Math.max(1, openPage), docMeta.pageCount);
+          const requestedPage = latestPropsRef.current.openPage;
+          const initialPage = Math.min(Math.max(1, requestedPage), docMeta.pageCount);
 
           store.getState().setPageMode(initialMode);
           store.getState().setDocumentLoaded({
@@ -364,25 +501,71 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
           latestPropsRef.current.onReady?.(docMeta.pageCount);
         } catch (err) {
-          if (disposed) return;
+          if (!isCurrent()) return;
           const msg = err instanceof Error ? err.message : 'Unable to load PDF document.';
           store.getState().setError(msg);
         }
       })();
 
       return () => {
-        disposed = true;
-        window.clearTimeout(zoomTimer);
-        host.classList.remove('fb-zooming');
-        resizeObserver.disconnect();
-        pageCache.dispose();
-        engine.dispose();
-        engineRef.current = null;
-        void pdfService.dispose();
+        if (lifecycleRef.current === release) {
+          lifecycleRef.current = null;
+        }
+        release();
       };
       // Re-initialize engine & PDF when source or engine preference changes
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [source, preferredEngine]);
+    }, [source, preferredEngine, loadAttempt]);
+
+    // Sync option changes (including Web Component attribute updates) with the
+    // active engine, store, and render cache.
+    useEffect(() => {
+      engineRef.current?.setGestureOptions({ scrollWheel, zoomRatio });
+    }, [scrollWheel, zoomRatio]);
+
+    useEffect(() => {
+      const state = store.getState();
+      if (state.direction === direction) return;
+      state.setDirection(direction);
+      engineRef.current?.setDirection(direction);
+      schedulePrefetch(state.currentPage);
+    }, [direction, schedulePrefetch, store]);
+
+    useEffect(() => {
+      const state = store.getState();
+      if (state.totalPages <= 0) return;
+      const nextMode = resolveAutoPageMode(
+        pageModeOption,
+        stageHostRef.current?.clientWidth || 800,
+        state.totalPages,
+      );
+      if (state.pageMode !== nextMode) {
+        state.setPageMode(nextMode);
+        schedulePrefetch(state.currentPage);
+      }
+      engineRef.current?.setPageMode(nextMode);
+    }, [pageModeOption, schedulePrefetch, store]);
+
+    useEffect(() => {
+      store.getState().setSoundEnabled(soundEnable);
+    }, [soundEnable, store]);
+
+    useEffect(() => {
+      const nextResolved = resolveTheme(initialTheme);
+      const state = store.getState();
+      if (state.themeMode === initialTheme && state.resolvedTheme === nextResolved) {
+        return;
+      }
+      state.setThemeMode(initialTheme, nextResolved);
+      engineRef.current?.setTheme(nextResolved);
+    }, [initialTheme, store]);
+
+    useEffect(() => {
+      pageCache.setMaxDpr(maxDpr);
+      if (store.getState().totalPages > 0) {
+        schedulePrefetch(store.getState().currentPage);
+      }
+    }, [maxDpr, pageCache, schedulePrefetch, store]);
 
     // AutoPlay timer
     useEffect(() => {
@@ -391,20 +574,32 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         const eng = engineRef.current;
         if (!eng) return;
         const state = store.getState();
-        if (state.currentPage >= state.totalPages) {
-          eng.gotoPage(1);
-        } else {
-          eng.next();
-        }
+        if (state.totalPages <= 0) return;
+        const nextPage = getNextDocumentSpreadPage(
+          state.currentPage,
+          state.totalPages,
+          state.pageMode,
+        );
+        eng.gotoPage(nextPage);
       }, autoPlayDuration);
       return () => window.clearInterval(timer);
     }, [autoPlay, totalPages, autoPlayDuration, store]);
 
-    // Keyboard shortcuts
+    // Keyboard shortcuts are scoped to the focused or most recently
+    // interacted viewer. Host inputs and controls keep their keyboard behavior.
     useEffect(() => {
+      const root = rootRef.current;
+      viewerTokens.add(viewerToken);
+      const activate = () => {
+        activeViewerToken = viewerToken;
+      };
+      root?.addEventListener('pointerdown', activate, true);
+      root?.addEventListener('focusin', activate, true);
+
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-        const target = e.composedPath()[0] as HTMLElement | null;
+        const pathTarget = e.composedPath?.()[0] ?? e.target;
+        const target = pathTarget instanceof HTMLElement ? pathTarget : null;
         if (
           target &&
           (target.tagName === 'INPUT' ||
@@ -414,6 +609,23 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         ) {
           return;
         }
+        const focusedInside = isFocusedWithinViewer(root);
+        if (focusedInside) {
+          activeViewerToken = viewerToken;
+        }
+        if (!focusedInside && activeViewerToken !== viewerToken) {
+          const isDefaultSingleOwner =
+            activeViewerToken === null && viewerTokens.size === 1;
+          if (!isDefaultSingleOwner) return;
+        }
+        const activeEl = document.activeElement;
+        const focusedHostElement =
+          activeEl &&
+          activeEl !== document.body &&
+          activeEl !== document.documentElement &&
+          !focusedInside;
+        if (focusedHostElement) return;
+        if (!focusedInside && isInteractiveHostTarget(e.target)) return;
         if (e.key === 'ArrowLeft') {
           engineRef.current?.prev();
         } else if (e.key === 'ArrowRight') {
@@ -425,8 +637,14 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         }
       };
       window.addEventListener('keydown', onKeyDown);
-      return () => window.removeEventListener('keydown', onKeyDown);
-    }, []);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        root?.removeEventListener('pointerdown', activate, true);
+        root?.removeEventListener('focusin', activate, true);
+        viewerTokens.delete(viewerToken);
+        if (activeViewerToken === viewerToken) activeViewerToken = null;
+      };
+    }, [viewerToken]);
 
     // Sync fullscreen state with browser
     useEffect(() => {
@@ -447,6 +665,22 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
     const handleNext = useCallback(() => {
       engineRef.current?.next();
+    }, []);
+
+    const handleRetryPageRender = useCallback(() => {
+      pageCache.retryFailedPages();
+      setPageRenderError(null);
+      setPageLayerAttempt((attempt) => attempt + 1);
+      schedulePrefetch(store.getState().currentPage);
+    }, [pageCache, schedulePrefetch, store]);
+
+    const handleRetryLoad = useCallback(() => {
+      store.getState().setError(null);
+      setLoadAttempt((attempt) => attempt + 1);
+    }, [store]);
+
+    const handleLayerError = useCallback((pageNumber: number, message: string) => {
+      setPageRenderError({ pageNumber, message });
     }, []);
 
     const handleTogglePageMode = useCallback(() => {
@@ -488,8 +722,9 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           return;
         }
         if (node.dest) {
+          const epoch = documentEpochRef.current;
           const resolved = await pdfService.resolveDestinationPage(node.dest);
-          if (resolved !== null) {
+          if (resolved !== null && epoch === documentEpochRef.current) {
             handleGotoPage(resolved);
           }
         }
@@ -511,17 +746,24 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         },
         getCacheStats: () => pageCache.getBudgetStats(),
         dispose: () => {
-          pageCache.dispose();
-          engineRef.current?.dispose();
-          void pdfService.dispose();
+          if (lifecycleRef.current) {
+            lifecycleRef.current();
+          } else {
+            pageCache.dispose();
+            engineRef.current?.dispose();
+            engineRef.current = null;
+            void pdfService.dispose();
+          }
         },
       }),
       [handleGotoPage, handleNext, handlePrev, pageCache, pdfService, store],
     );
 
     const isRtl = storeDirection === 'rtl';
-    const atStart = currentPage <= 1;
-    const atEnd = totalPages > 0 && currentPage >= totalPages;
+    const spreadIndex = pageToSpreadIndex(currentPage, pageMode);
+    const maxSpread = getMaxSpreadIndex(totalPages, pageMode);
+    const atStart = spreadIndex <= 0;
+    const atEnd = totalPages > 0 && spreadIndex >= maxSpread;
     const prevDisabled = isRtl ? atEnd : atStart;
     const nextDisabled = isRtl ? atStart : atEnd;
 
@@ -546,6 +788,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
     return (
       <div
         ref={rootRef}
+        tabIndex={0}
         className={rootClasses}
         dir={storeDirection}
         data-theme={resolvedTheme}
@@ -562,9 +805,12 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           <div ref={stageHostRef} className="fb-stage-viewport">
             <PdfOverlayLayer
               pdfService={pdfService}
+              documentVersion={documentVersion}
               layouts={spreadLayouts}
               isAnimating={isAnimating}
               enabled={enableAnnotation && !isLoading && !errorMessage}
+              retryAttempt={pageLayerAttempt}
+              onLayerError={handleLayerError}
               onNavigatePage={handleGotoPage}
             />
           </div>
@@ -596,7 +842,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           currentPage={currentPage}
           outline={outline}
           pageCache={pageCache}
-          cacheVersion={cacheVersion}
+          documentVersion={documentVersion}
           onSelectPage={handleGotoPage}
           onSelectOutlineNode={handleSelectOutlineNode}
           onClose={controlsPosition === 'hide' || activeSidebar === 'outline'
@@ -650,6 +896,28 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         {errorMessage && (
           <div className="fb-loading-pill" role="alert">
             <span>{errorMessage}</span>
+            <button
+              type="button"
+              className="fb-retry-button"
+              onClick={handleRetryLoad}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {pageRenderError && (
+          <div className="fb-loading-pill" role="alert">
+            <span>
+              Page {pageRenderError.pageNumber} could not be rendered.
+            </span>
+            <button
+              type="button"
+              className="fb-retry-button"
+              onClick={handleRetryPageRender}
+            >
+              Retry page
+            </button>
           </div>
         )}
 
@@ -670,6 +938,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           <SearchPopover
             id={searchPopoverId}
             pdfService={pdfService}
+            documentVersion={documentVersion}
             onNavigatePage={handleGotoPage}
           />
         )}

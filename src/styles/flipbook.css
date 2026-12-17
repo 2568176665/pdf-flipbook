@@ -312,6 +312,9 @@
   }
 
   .fb-css-page-canvas {
+    position: absolute;
+    left: 0;
+    top: 0;
     width: 100%;
     height: 100%;
     display: block;
@@ -661,6 +664,21 @@
     transition: background-color 0.15s ease, border-color 0.15s ease;
   }
 
+  .fb-thumb-virtual {
+    position: relative;
+  }
+
+  .fb-thumb-cell {
+    position: absolute;
+    inset-inline: 0;
+  }
+
+  .fb-thumb-cell .fb-thumb-item {
+    height: 100%;
+    margin-bottom: 0;
+    box-sizing: border-box;
+  }
+
   .fb-thumb-item:hover {
     background-color: var(--fb-surface-hover);
   }
@@ -765,6 +783,20 @@
     border-top-color: var(--fb-accent);
     border-radius: 50%;
     animation: fb-spin 0.8s linear infinite;
+  }
+
+  .fb-retry-button {
+    border: 1px solid var(--fb-border);
+    border-radius: 7px;
+    background: var(--fb-surface-hover);
+    color: var(--fb-fg);
+    padding: 6px 14px;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .fb-retry-button:hover {
+    border-color: var(--fb-accent);
   }
 
   @keyframes fb-spin {

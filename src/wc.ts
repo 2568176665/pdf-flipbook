@@ -56,9 +56,7 @@ export class PdfFlipbookElement extends HTMLElement {
   }
 
   public disconnectedCallback(): void {
-    this.viewerRef.current?.dispose();
-    this.reactRoot?.unmount();
-    this.reactRoot = null;
+    this.unmountViewer();
   }
 
   public attributeChangedCallback(
@@ -67,16 +65,23 @@ export class PdfFlipbookElement extends HTMLElement {
     newValue: string | null,
   ): void {
     if (oldValue === newValue || !this.isConnected) return;
-    if (name === 'page' && this.viewerRef.current && newValue) {
-      const parsed = parseInt(newValue, 10);
-      if (Number.isFinite(parsed)) {
-        this.viewerRef.current.gotoPage(parsed);
+    if (name === 'page' && this.viewerRef.current) {
+      if (!newValue) {
+        this.viewerRef.current.gotoPage(1);
+        return;
+      }
+      const trimmed = newValue.trim();
+      if (/^\d+$/.test(trimmed)) {
+        this.viewerRef.current.gotoPage(parseInt(trimmed, 10));
         return;
       }
     }
     if (name === 'theme' && this.viewerRef.current && newValue) {
       if (newValue === 'light' || newValue === 'dark' || newValue === 'auto') {
         this.viewerRef.current.setTheme(newValue);
+        // Keep the React prop in sync so later renders do not restore a stale
+        // theme from the previous attribute value.
+        this.renderViewer();
         return;
       }
     }
@@ -111,6 +116,12 @@ export class PdfFlipbookElement extends HTMLElement {
       pageModeAttr === 'single' || pageModeAttr === 'double' ? pageModeAttr : 'auto';
     const direction: Direction = directionAttr === 'rtl' ? 'rtl' : 'ltr';
 
+    const parsedMaxDpr = maxDprAttr ? parseFloat(maxDprAttr) : 2;
+    const maxDpr =
+      Number.isFinite(parsedMaxDpr) && parsedMaxDpr > 0
+        ? Math.max(1, parsedMaxDpr)
+        : 2;
+
     return {
       source: src,
       openPage: pageAttr ? Math.max(1, parseInt(pageAttr, 10) || 1) : 1,
@@ -121,7 +132,7 @@ export class PdfFlipbookElement extends HTMLElement {
       soundEnable: soundAttr !== 'false',
       enableDownload: downloadAttr !== 'false',
       search: searchAttr !== 'false',
-      maxDpr: maxDprAttr ? Math.max(1, parseFloat(maxDprAttr) || 2) : 2,
+      maxDpr,
       onPageChange: (page, totalPages) => {
         this.dispatchEvent(
           new CustomEvent('pagechange', {
@@ -143,9 +154,31 @@ export class PdfFlipbookElement extends HTMLElement {
     };
   }
 
+  private unmountViewer(): void {
+    const root = this.reactRoot;
+    const viewerRef = this.viewerRef;
+    this.reactRoot = null;
+    // Render into a fresh ref on the next mount so an asynchronous React
+    // commit from the old root can never overwrite the new handle.
+    this.viewerRef = createRef<FlipbookHandle>();
+    try {
+      viewerRef.current?.dispose();
+    } catch {
+      // Disposal is best-effort while tearing down an embedded element.
+    }
+    try {
+      root?.unmount();
+    } catch {
+      // Ignore unmount errors for an already detached root.
+    }
+  }
+
   private renderViewer(): void {
     const options = this.buildOptions();
-    if (!options) return;
+    if (!options) {
+      this.unmountViewer();
+      return;
+    }
     if (!this.reactRoot) {
       this.reactRoot = createRoot(this.mountEl);
     }

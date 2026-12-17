@@ -5,7 +5,7 @@ import './styles/flipbook.css';
 import type { FlipbookOptions } from './types/flipbook';
 
 export { FlipbookViewer, type FlipbookHandle } from './components/FlipbookViewer';
-export { createFlipEngine } from './engine/createFlipEngine';
+export { createFlipEngine, createMountedFlipEngine } from './engine/createFlipEngine';
 export { CssFlipEngine } from './engine/css/CssFlipEngine';
 export { detectWebGL2Support, isLowEndDevice, resolveEngineKind } from './engine/detectEngine';
 export { RafLoop } from './engine/rafLoop';
@@ -27,11 +27,14 @@ export function createFlipbook(
 ): FlipbookInstance {
   const ref = createRef<FlipbookHandle>();
   const root: Root = createRoot(container);
+  let destroyed = false;
   root.render(createElement(FlipbookViewer, { ...options, ref }));
 
   return {
     getHandle: () => ref.current,
     destroy: () => {
+      if (destroyed) return;
+      destroyed = true;
       ref.current?.dispose();
       root.unmount();
     },

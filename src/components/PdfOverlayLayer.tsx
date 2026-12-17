@@ -2,26 +2,42 @@ import { useEffect, useRef } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { EventBus, LinkTarget, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import type { SpreadSlotLayout } from '../engine/types';
+import { fitPageContentRect } from '../engine/stepTurn';
 import type { PdfService } from '../pdf/pdfService';
 
 interface PdfOverlayLayerProps {
   pdfService: PdfService;
+  documentVersion: number;
   layouts: SpreadSlotLayout[];
   isAnimating: boolean;
   enabled: boolean;
+  retryAttempt?: number;
+  onLayerError?: (pageNumber: number, message: string) => void;
   onNavigatePage: (pageNumber: number) => void;
 }
 
 interface PageLayerSlotProps {
   pdfService: PdfService;
+  documentVersion: number;
   layout: SpreadSlotLayout;
+  retryAttempt: number;
+  onLayerError?: (pageNumber: number, message: string) => void;
   onNavigatePage: (pageNumber: number) => void;
 }
 
-function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProps) {
+function PageLayerSlot({
+  pdfService,
+  documentVersion,
+  layout,
+  retryAttempt,
+  onLayerError,
+  onNavigatePage,
+}: PageLayerSlotProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const onNavigateRef = useRef(onNavigatePage);
+  const onLayerErrorRef = useRef(onLayerError);
   onNavigateRef.current = onNavigatePage;
+  onLayerErrorRef.current = onLayerError;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -30,6 +46,7 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
 
     let cancelled = false;
     let activeTextLayer: pdfjsLib.TextLayer | null = null;
+    let cancelAnnotation: (() => void) | null = null;
 
     const textDiv = document.createElement('div');
     textDiv.className = 'textLayer';
@@ -48,7 +65,7 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
       pagesCount: doc.numPages,
       currentPageNumber: layout.pageNumber,
       scrollPageIntoView: ({ pageNumber }: { pageNumber: number }) => {
-        onNavigateRef.current(pageNumber);
+        if (!cancelled) onNavigateRef.current(pageNumber);
       },
     });
     // Override goToDestination / goToPage so internal PDF links flip directly
@@ -56,7 +73,7 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
     linkService.goToPage = (val: string | number) => {
       const pageNum = typeof val === 'number' ? val : parseInt(String(val), 10);
       if (Number.isFinite(pageNum) && pageNum >= 1 && pageNum <= doc.numPages) {
-        onNavigateRef.current(pageNum);
+        if (!cancelled) onNavigateRef.current(pageNum);
         return;
       }
       origGoToPage(val);
@@ -65,11 +82,16 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
     const origGoToDest = linkService.goToDestination.bind(linkService);
     linkService.goToDestination = async (dest: string | unknown[]) => {
       const resolved = await pdfService.resolveDestinationPage(dest);
+      if (cancelled) return;
       if (resolved !== null) {
         onNavigateRef.current(resolved);
         return;
       }
-      return origGoToDest(dest);
+      try {
+        await origGoToDest(dest);
+      } catch {
+        // Document may have been replaced while resolving the destination.
+      }
     };
 
     (async () => {
@@ -78,10 +100,16 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
         if (cancelled) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        const scale = Math.min(
-          layout.width / Math.max(1, baseViewport.width),
-          layout.height / Math.max(1, baseViewport.height),
+        const fitted = fitPageContentRect(
+          layout.width,
+          layout.height,
+          baseViewport.width / Math.max(1, baseViewport.height),
         );
+        host.style.left = `${layout.x + fitted.x}px`;
+        host.style.top = `${layout.y + fitted.y}px`;
+        host.style.width = `${fitted.width}px`;
+        host.style.height = `${fitted.height}px`;
+        const scale = fitted.width / Math.max(1, baseViewport.width);
         const viewport = page.getViewport({ scale });
 
         host.style.setProperty('--total-scale-factor', String(viewport.scale));
@@ -118,6 +146,10 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
             linkService,
             annotationStorage: doc.annotationStorage,
           });
+          const cancelable = annotationLayer as unknown as { cancel?: () => void };
+          if (typeof cancelable.cancel === 'function') {
+            cancelAnnotation = () => cancelable.cancel?.();
+          }
           await annotationLayer.render({
             viewport: viewport.clone({ dontFlip: true }),
             div: annotationDiv,
@@ -129,8 +161,16 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
             annotationStorage: doc.annotationStorage,
           });
         }
-      } catch {
-        // Ignore cancelled/disposed page layer tasks
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof Error && error.name === 'RenderingCancelledException') {
+          return;
+        }
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Unable to render this page text and annotations.';
+        onLayerErrorRef.current?.(layout.pageNumber, message);
       }
     })();
 
@@ -143,9 +183,25 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
           // Ignore
         }
       }
+      if (cancelAnnotation) {
+        try {
+          cancelAnnotation();
+        } catch {
+          // Ignore
+        }
+      }
       host.replaceChildren();
     };
-  }, [pdfService, layout.pageNumber, layout.width, layout.height]);
+  }, [
+    pdfService,
+    documentVersion,
+    retryAttempt,
+    layout.pageNumber,
+    layout.x,
+    layout.y,
+    layout.width,
+    layout.height,
+  ]);
 
   return (
     <div
@@ -164,9 +220,12 @@ function PageLayerSlot({ pdfService, layout, onNavigatePage }: PageLayerSlotProp
 
 export function PdfOverlayLayer({
   pdfService,
+  documentVersion,
   layouts,
   isAnimating,
   enabled,
+  retryAttempt = 0,
+  onLayerError,
   onNavigatePage,
 }: PdfOverlayLayerProps) {
   if (!enabled || layouts.length === 0) return null;
@@ -178,9 +237,12 @@ export function PdfOverlayLayer({
     >
       {layouts.map((layout) => (
         <PageLayerSlot
-          key={`${layout.pageNumber}-${layout.side}`}
+          key={`${documentVersion}-${layout.pageNumber}-${layout.side}`}
           pdfService={pdfService}
+          documentVersion={documentVersion}
           layout={layout}
+          retryAttempt={retryAttempt}
+          onLayerError={onLayerError}
           onNavigatePage={onNavigatePage}
         />
       ))}

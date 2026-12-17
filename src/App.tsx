@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo } from 'react';
 import { FlipbookViewer, type FlipbookHandle } from './components/FlipbookViewer';
 import type { EngineKind, PageMode, ThemeMode } from './types/flipbook';
 
@@ -55,7 +55,6 @@ function parseQueryConfig() {
 }
 
 export function App() {
-  const handleRef = useRef<FlipbookHandle | null>(null);
   const config = useMemo(() => parseQueryConfig(), []);
 
   return (
@@ -63,7 +62,6 @@ export function App() {
       <h1 className="visually-hidden">Great-Will Product Manual</h1>
       <FlipbookViewer
         ref={(handle) => {
-          handleRef.current = handle;
           if (typeof window !== 'undefined') {
             (window as Window & { __FLIPBOOK_HANDLE__?: FlipbookHandle | null }).__FLIPBOOK_HANDLE__ =
               handle;

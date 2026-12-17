@@ -74,12 +74,41 @@ export function ShareDialog({ open, shareUrl, onClose }: ShareDialogProps) {
   const titleId = useId();
   const dialogRef = useModalDialogControl(open, onClose);
   const [copied, setCopied] = useState(false);
+  const resetCopiedTimerRef = useRef<number | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!open) {
+      if (resetCopiedTimerRef.current !== null) {
+        window.clearTimeout(resetCopiedTimerRef.current);
+        resetCopiedTimerRef.current = null;
+      }
+      setCopied(false);
+    }
+    return () => {
+      mountedRef.current = false;
+      if (resetCopiedTimerRef.current !== null) {
+        window.clearTimeout(resetCopiedTimerRef.current);
+        resetCopiedTimerRef.current = null;
+      }
+    };
+  }, [open]);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl);
+      if (!mountedRef.current || !openRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (resetCopiedTimerRef.current !== null) {
+        window.clearTimeout(resetCopiedTimerRef.current);
+      }
+      resetCopiedTimerRef.current = window.setTimeout(() => {
+        resetCopiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // Clipboard fallback unavailable
     }
@@ -198,15 +227,22 @@ export function HelpDialog({ open, onClose }: HelpDialogProps) {
 interface SearchPopoverProps {
   id: string;
   pdfService: PdfService;
+  documentVersion: number;
   onNavigatePage: (pageNumber: number) => void;
 }
 
-export function SearchPopover({ id, pdfService, onNavigatePage }: SearchPopoverProps) {
+export function SearchPopover({
+  id,
+  pdfService,
+  documentVersion,
+  onNavigatePage,
+}: SearchPopoverProps) {
   const titleId = useId();
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<PdfSearchMatch[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -215,6 +251,8 @@ export function SearchPopover({ id, pdfService, onNavigatePage }: SearchPopoverP
     abortRef.current = controller;
 
     if (!query.trim()) {
+      abortRef.current = null;
+      setSearching(false);
       setResults([]);
       return;
     }
@@ -225,19 +263,57 @@ export function SearchPopover({ id, pdfService, onNavigatePage }: SearchPopoverP
       if (!controller.signal.aborted) {
         setResults(matches);
       }
+    } catch {
+      if (!controller.signal.aborted) {
+        setResults([]);
+      }
     } finally {
       if (!controller.signal.aborted) {
         setSearching(false);
+        if (abortRef.current === controller) abortRef.current = null;
       }
     }
   };
 
+  // Cancel in-flight work when the panel closes or the element unmounts.
   useEffect(() => {
-    return () => abortRef.current?.abort();
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const isOpen = () => {
+      try {
+        return dialog.matches(':popover-open');
+      } catch {
+        return false;
+      }
+    };
+    const onToggle = (event: Event) => {
+      const nextState = (event as ToggleEvent).newState;
+      if (nextState === 'closed' || (nextState !== 'open' && !isOpen())) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setSearching(false);
+      }
+    };
+    dialog.addEventListener('toggle', onToggle);
+    return () => {
+      dialog.removeEventListener('toggle', onToggle);
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, []);
+
+  // Results from another PDF must never be shown for the current document.
+  useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSearching(false);
+    setResults([]);
+    setQuery('');
+  }, [documentVersion]);
 
   return (
     <dialog
+      ref={dialogRef}
       id={id}
       popover="manual"
       className="fb-search-dialog"

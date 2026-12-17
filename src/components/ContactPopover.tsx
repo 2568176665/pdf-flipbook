@@ -64,7 +64,13 @@ export function ContactPopover() {
     };
     popup.addEventListener('toggle', handleToggle);
 
-    const isOpen = () => popup.matches(':popover-open');
+    const isOpen = () => {
+      try {
+        return popup.matches(':popover-open');
+      } catch {
+        return false;
+      }
+    };
 
     const openPopup = () => {
       if (!isOpen() && typeof popup.showPopover === 'function') {

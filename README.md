@@ -64,3 +64,7 @@ import './dist-lib/pdf-flipbook.css';
 
 <pdf-flipbook src="/pdf/Product Catalog.pdf" engine="auto" theme="light"></pdf-flipbook>
 ```
+
+Web Component 可观察属性包括 `src`、`page`、`engine`、`theme`、`page-mode`、`direction`、`sound`、`download`、`search` 和 `max-dpr`；在 `ready` 事件之后修改这些属性同样会同步到画册状态与页面缓存。React 组件支持 `scrollWheel` 与 `zoomRatio` 手势配置。
+
+旧版 `singlePageMode` 选项已移除，请改用 React 的 `pageMode="single"` 或 Web Component 的 `page-mode="single"`。

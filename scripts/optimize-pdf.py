@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compress a flipbook PDF and make its first pages streamable.
 
-Run through `uv run --with pymupdf --with pillow --with pikepdf python scripts/optimize-pdf.py`.
+Run through `npm run optimize:pdf` (scripts/optimize-pdf.mjs installs the
+Python dependencies in node_modules/.cache with pip and invokes this script).
 """
 
 from __future__ import annotations

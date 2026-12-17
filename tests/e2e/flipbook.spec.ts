@@ -1,7 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
-import { buildSamplePdf } from './helpers/createTestPdf';
+import {
+  buildFailedPagePdf,
+  buildMixedOrientationPdf,
+  buildOddPagePdf,
+  buildSamplePdf,
+} from './helpers/createTestPdf';
 
 const SAMPLE_PDF = buildSamplePdf(8);
+const ODD_PDF = buildOddPagePdf();
+const MIXED_ORIENTATION_PDF = buildMixedOrientationPdf(5);
+const FAILED_PAGE_PDF = buildFailedPagePdf(5, 5);
 
 async function setupFixturePdfRoute(page: Page) {
   await page.route('**/test-fixture.pdf', async (route) => {
@@ -17,8 +25,8 @@ async function setupFixturePdfRoute(page: Page) {
   });
 }
 
-async function waitForViewerReady(page: Page) {
-  await page.waitForSelector('.fb-root[data-total-pages="8"]');
+async function waitForViewerReady(page: Page, totalPages = 8) {
+  await page.waitForSelector(`.fb-root[data-total-pages="${totalPages}"]`);
   await page.waitForSelector('.fb-loading-pill', { state: 'detached' });
   // Allow initial WebGL/CSS page texture upload and animation settle
   await page.waitForTimeout(450);
@@ -420,3 +428,80 @@ for (const engine of ['webgl', 'css']) {
     }
   });
 }
+
+test.describe('Offline PDF fixtures: odd pages, mixed orientations, failed rendering', () => {
+  test('odd-page catalog settles on the final two-page spread', async ({ page }) => {
+    await page.route('**/odd-fixture.pdf', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/pdf',
+        headers: { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' },
+        body: ODD_PDF,
+      });
+    });
+    await page.goto(
+      '/?pdf=/odd-fixture.pdf&engine=css&mode=double&page=5&duration=80&contact=0',
+    );
+    await waitForViewerReady(page, 5);
+    await expect(page.locator('.fb-root')).toHaveAttribute('data-page', '5');
+    await expect(page.locator('.fb-pdf-page-overlay')).toHaveCount(2);
+    await expect(page.locator('.fb-pdf-page-overlay[data-page-number="4"]')).toBeVisible();
+    await expect(page.locator('.fb-pdf-page-overlay[data-page-number="5"]')).toBeVisible();
+    await expect(page.locator('.fb-pdf-page-overlay[data-page-number="6"]')).toHaveCount(0);
+  });
+
+  test('mixed orientation pages share the fitted content rectangle for texture and text', async ({
+    page,
+  }) => {
+    await page.route('**/mixed-fixture.pdf', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/pdf',
+        headers: { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' },
+        body: MIXED_ORIENTATION_PDF,
+      });
+    });
+    await page.goto(
+      '/?pdf=/mixed-fixture.pdf&engine=css&mode=double&page=2&duration=80&contact=0',
+    );
+    await waitForViewerReady(page, 5);
+    await expect(page.locator('.fb-root')).toHaveAttribute('data-page', '2');
+
+    const landscape = page.locator('.fb-pdf-page-overlay[data-page-number="2"]');
+    const portrait = page.locator('.fb-pdf-page-overlay[data-page-number="3"]');
+    await expect(landscape.locator('.textLayer')).toContainText(
+      'Great-Will Flipbook Test Text - Page 2',
+    );
+    await expect(portrait.locator('.textLayer')).toContainText(
+      'Great-Will Flipbook Test Text - Page 3',
+    );
+    const landscapeBox = await landscape.boundingBox();
+    const portraitBox = await portrait.boundingBox();
+    if (!landscapeBox || !portraitBox) throw new Error('Missing mixed-orientation overlays');
+    expect(Math.abs(landscapeBox.width / landscapeBox.height - 842 / 595)).toBeLessThan(0.04);
+    expect(Math.abs(portraitBox.width / portraitBox.height - 595 / 842)).toBeLessThan(0.04);
+  });
+
+  test('damaged last page shows an error and offers a retry action', async ({ page }) => {
+    await page.route('**/failed-fixture.pdf', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/pdf',
+        headers: { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' },
+        body: FAILED_PAGE_PDF,
+      });
+    });
+    await page.goto(
+      '/?pdf=/failed-fixture.pdf&engine=css&mode=single&page=1&duration=80&contact=0',
+    );
+    await waitForViewerReady(page, 5);
+    const pageInput = page.getByLabel('Go to page');
+    await pageInput.fill('5');
+    await pageInput.press('Enter');
+    await expect(page.locator('.fb-root')).toHaveAttribute('data-page', '5');
+    const alert = page.locator('[role="alert"]');
+    await expect(alert).toContainText('Page 5 could not be rendered.');
+    await page.getByRole('button', { name: 'Retry page' }).click();
+    await expect(alert).toContainText('Page 5 could not be rendered.');
+  });
+});

@@ -1,0 +1,221 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  PRIORITY_CURRENT_SPREAD,
+  PRIORITY_NEXT_SPREAD,
+  PRIORITY_NEXT_TWO_SPREADS,
+  PRIORITY_PREV_SPREAD,
+  PageCacheManager,
+  computeEffectiveDpr,
+  computePrefetchPlan,
+  computeTextureDimensions,
+  type CancelableRenderTask,
+  type PageRenderExecutor,
+  type RenderedPageResource,
+} from '../../src/pdf/pageCache';
+
+function createDeferred() {
+  let resolve!: () => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createMockBitmap(): ImageBitmap & { closed: boolean } {
+  const obj = {
+    width: 100,
+    height: 100,
+    closed: false,
+    close() {
+      this.closed = true;
+    },
+  };
+  return obj as unknown as ImageBitmap & { closed: boolean };
+}
+
+describe('computeEffectiveDpr & computeTextureDimensions', () => {
+  it('caps high DPR values at maxDpr and clamps texture dimensions', () => {
+    expect(computeEffectiveDpr(1, 2)).toBe(1);
+    expect(computeEffectiveDpr(1.5, 2)).toBe(1.5);
+    expect(computeEffectiveDpr(3.5, 2)).toBe(2);
+    expect(computeEffectiveDpr(Number.NaN, 2)).toBe(1);
+
+    const dims = computeTextureDimensions(800, 1200, 3, 2, 2048);
+    expect(dims.dpr).toBe(2);
+    // 800*2=1600, 1200*2=2400 -> scaled down so max dimension is 2048
+    expect(dims.height).toBe(2048);
+    expect(dims.width).toBe(Math.round(1600 * (2048 / 2400)));
+    expect(dims.byteSize).toBe(dims.width * dims.height * 4);
+  });
+});
+
+describe('computePrefetchPlan', () => {
+  it('orders priorities: current > next > next two > prev (LTR double)', () => {
+    const plan = computePrefetchPlan(4, 14, 'double', 'ltr');
+    const byPage = new Map(plan.map((item) => [item.pageNumber, item.priority]));
+
+    // Current spread: pages 4, 5
+    expect(byPage.get(4)).toBe(PRIORITY_CURRENT_SPREAD);
+    expect(byPage.get(5)).toBe(PRIORITY_CURRENT_SPREAD);
+
+    // Next spread: pages 6, 7
+    expect(byPage.get(6)).toBe(PRIORITY_NEXT_SPREAD);
+    expect(byPage.get(7)).toBe(PRIORITY_NEXT_SPREAD);
+
+    // Next two spreads: pages 8, 9, 10, 11
+    expect(byPage.get(8)).toBe(PRIORITY_NEXT_TWO_SPREADS);
+    expect(byPage.get(9)).toBe(PRIORITY_NEXT_TWO_SPREADS);
+    expect(byPage.get(10)).toBe(PRIORITY_NEXT_TWO_SPREADS);
+    expect(byPage.get(11)).toBe(PRIORITY_NEXT_TWO_SPREADS);
+
+    // Previous spread: pages 2, 3
+    expect(byPage.get(2)).toBe(PRIORITY_PREV_SPREAD);
+    expect(byPage.get(3)).toBe(PRIORITY_PREV_SPREAD);
+  });
+
+  it('reverses forward and backward directions in RTL mode', () => {
+    const plan = computePrefetchPlan(6, 12, 'double', 'rtl');
+    const byPage = new Map(plan.map((item) => [item.pageNumber, item.priority]));
+
+    expect(byPage.get(6)).toBe(PRIORITY_CURRENT_SPREAD);
+    expect(byPage.get(7)).toBe(PRIORITY_CURRENT_SPREAD);
+    // Forward in RTL moves toward lower page numbers
+    expect(byPage.get(4)).toBe(PRIORITY_NEXT_SPREAD);
+    expect(byPage.get(5)).toBe(PRIORITY_NEXT_SPREAD);
+    expect(byPage.get(8)).toBe(PRIORITY_PREV_SPREAD);
+    expect(byPage.get(9)).toBe(PRIORITY_PREV_SPREAD);
+  });
+});
+
+describe('PageCacheManager', () => {
+  it('executes higher priority renders first and evicts LRU entries by byte budget', async () => {
+    const evicted: RenderedPageResource[] = [];
+    const renderOrder: number[] = [];
+    const bitmaps: Array<ImageBitmap & { closed: boolean }> = [];
+
+    // Each page at 100x100 = 40,000 bytes; budget 120,000 bytes holds max 3 pages
+    const executor: PageRenderExecutor = {
+      renderPage(pageNumber, targetWidth, targetHeight) {
+        renderOrder.push(pageNumber);
+        const task: CancelableRenderTask = {
+          promise: Promise.resolve(),
+          cancel: () => {},
+        };
+        return {
+          task,
+          toBitmap: async () => {
+            const bm = createMockBitmap();
+            bitmaps.push(bm);
+            return { bitmap: bm, width: targetWidth, height: targetHeight };
+          },
+        };
+      },
+    };
+
+    const cache = new PageCacheManager({
+      maxBudgetBytes: 120_000,
+      maxConcurrency: 1,
+      maxDpr: 1,
+      onEvict: (entry) => evicted.push(entry),
+    });
+    cache.setExecutor(executor);
+
+    cache.updatePrefetchWindow({
+      activePage: 2,
+      pageCount: 10,
+      pageMode: 'single',
+      direction: 'ltr',
+      pageCssWidth: 100,
+      pageCssHeight: 100,
+      deviceDpr: 1,
+    });
+
+    // Wait for async queue microtasks
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Page 2 (current) first, then 3 (next), then 4 & 5 (next two), then 1 (prev)
+    expect(renderOrder).toEqual([2, 3, 4, 5, 1]);
+
+    const stats = cache.getBudgetStats();
+    expect(stats.usedBytes).toBeLessThanOrEqual(120_000);
+    expect(stats.entryCount).toBe(3);
+    // Current page 2 was pinned and should remain in cache
+    expect(cache.has(2)).toBe(true);
+    expect(evicted.length).toBe(2);
+    expect(evicted.every((e) => bitmaps.includes(e.bitmap as ImageBitmap & { closed: boolean }))).toBe(
+      true,
+    );
+
+    cache.dispose();
+    expect(bitmaps.every((b) => b.closed)).toBe(true);
+  });
+
+  it('cancels obsolete RenderTasks immediately on rapid flipping', async () => {
+    const cancelSpy = vi.fn();
+    const deferreds = new Map<number, ReturnType<typeof createDeferred>>();
+
+    const executor: PageRenderExecutor = {
+      renderPage(pageNumber, targetWidth, targetHeight) {
+        const d = createDeferred();
+        deferreds.set(pageNumber, d);
+        const task: CancelableRenderTask = {
+          promise: d.promise,
+          cancel: () => {
+            cancelSpy(pageNumber);
+            const err = new Error('Rendering cancelled');
+            err.name = 'RenderingCancelledException';
+            d.reject(err);
+          },
+        };
+        return {
+          task,
+          toBitmap: async () => ({
+            bitmap: createMockBitmap(),
+            width: targetWidth,
+            height: targetHeight,
+          }),
+        };
+      },
+    };
+
+    const cache = new PageCacheManager({
+      maxBudgetBytes: 50 * 1024 * 1024,
+      maxConcurrency: 2,
+      maxDpr: 1,
+    });
+    cache.setExecutor(executor);
+
+    // Rapid jump from page 1 to page 15 -> page 1 & 2 fall out of prefetch window
+    cache.updatePrefetchWindow({
+      activePage: 1,
+      pageCount: 20,
+      pageMode: 'single',
+      direction: 'ltr',
+      pageCssWidth: 200,
+      pageCssHeight: 300,
+      deviceDpr: 1,
+    });
+
+    cache.updatePrefetchWindow({
+      activePage: 15,
+      pageCount: 20,
+      pageMode: 'single',
+      direction: 'ltr',
+      pageCssWidth: 200,
+      pageCssHeight: 300,
+      deviceDpr: 1,
+    });
+
+    expect(cancelSpy).toHaveBeenCalledWith(1);
+    expect(cancelSpy).toHaveBeenCalledWith(2);
+
+    // Resolve page 15
+    deferreds.get(15)?.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cache.has(15)).toBe(true);
+
+    cache.dispose();
+  });
+});

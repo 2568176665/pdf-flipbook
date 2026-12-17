@@ -183,3 +183,52 @@ test.describe('TextLayer, native dialog, and contact popover', () => {
     expect(errors).toEqual([]);
   });
 });
+
+for (const engine of ['css', 'webgl']) {
+  test(`page gestures: ${engine} desktop cover click and spread drag`, async ({ page }) => {
+    await setupFixturePdfRoute(page);
+    await page.goto(`/?pdf=/test-fixture.pdf&engine=${engine}&duration=180&mode=double`);
+    await waitForViewerReady(page);
+    const root = page.locator('.fb-root');
+    await page.mouse.click(555, 335);
+    await expect(root).toHaveAttribute('data-page', '3');
+    await expect(page.locator('.fb-pdf-page-overlay[data-page-number="2"]')).toBeVisible();
+    await page.mouse.move(375, 355);
+    await page.mouse.down();
+    await page.mouse.move(680, 355, { steps: 8 });
+    await page.mouse.up();
+    await expect(root).toHaveAttribute('data-page', '1');
+  });
+
+  test(`page gestures: ${engine} mobile tap, swipe both ways and cancel`, async ({ browser }) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await setupFixturePdfRoute(page);
+    await page.goto(`/?pdf=/test-fixture.pdf&engine=${engine}&duration=180`);
+    await waitForViewerReady(page);
+    const root = page.locator('.fb-root');
+    await expect(root).toHaveAttribute('data-page-mode', 'single');
+    const touch = await page.context().newCDPSession(page);
+    const swipe = async (from: number, to: number, cancel = false) => {
+      for (let i = 0; i <= 6; i++) {
+        await touch.send('Input.dispatchTouchEvent', {
+          type: i ? 'touchMove' : 'touchStart',
+          touchPoints: [{ x: from + (to - from) * i / 6, y: 392 }],
+        });
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+    };
+    const settled = async (n: number) => {
+      await expect(root).toHaveAttribute('data-page', String(n));
+      await expect(page.locator(`.fb-pdf-page-overlay[data-page-number="${n}"]`)).toBeVisible();
+    };
+    await page.touchscreen.tap(285, 392);
+    await settled(2);
+    await swipe(155, 32);
+    await settled(3);
+    await swipe(205, 350, true);
+    await settled(3);
+    await swipe(205, 350);
+    await settled(2);
+    await page.close();
+  });
+}

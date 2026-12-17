@@ -1,3 +1,4 @@
+import { bindPageGestures } from '../pageGestures';
 import * as THREE from 'three';
 import { stepTurn } from '../stepTurn';
 import { RafLoop } from '../rafLoop';
@@ -45,7 +46,6 @@ export class WebGLFlipEngine implements FlipEngine {
   private readonly callbacks: FlipEngineCallbacks;
   private readonly rafLoop: RafLoop;
 
-  private container: HTMLElement | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
@@ -95,17 +95,8 @@ export class WebGLFlipEngine implements FlipEngine {
 
   // Interactive drag state (all inside engine, zero React involvement at 60fps)
   private draggingSheet: SheetSlot | null = null;
-  private dragStartX = 0;
-  private dragStartY = 0;
+  private unbindGestures?: () => void;
   private dragStartProgress = 0;
-  private dragLastX = 0;
-  private dragLastTimeMs = 0;
-  private dragVelocity = 0;
-  private isPanning = false;
-  private panLastX = 0;
-  private panLastY = 0;
-  private pointerDown = false;
-  private pointerMoved = false;
 
   private animatingFlag = false;
   private disposed = false;
@@ -117,7 +108,6 @@ export class WebGLFlipEngine implements FlipEngine {
 
   public mount(container: HTMLElement): void {
     if (this.disposed) return;
-    this.container = container;
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 240);
@@ -185,7 +175,7 @@ export class WebGLFlipEngine implements FlipEngine {
     this.bookGroup.add(this.rightStackMesh);
 
     this.buildSheetPool();
-    this.bindEvents(canvas);
+    this.bindEvents(container);
     this.fitCamera();
     this.syncBookLayout(true);
     this.rafLoop.requestFrame();
@@ -406,7 +396,7 @@ export class WebGLFlipEngine implements FlipEngine {
 
     const canvas = this.renderer?.domElement;
     if (canvas) {
-      this.unbindEvents(canvas);
+      this.unbindGestures?.();
       canvas.remove();
     }
 
@@ -444,7 +434,6 @@ export class WebGLFlipEngine implements FlipEngine {
     this.scene = null;
     this.camera = null;
     this.bookGroup = null;
-    this.container = null;
   }
 
   private buildSheetPool(): void {
@@ -906,187 +895,60 @@ export class WebGLFlipEngine implements FlipEngine {
     }
   }
 
-  private bindEvents(canvas: HTMLCanvasElement): void {
-    canvas.addEventListener('pointerdown', this.onPointerDown);
-    window.addEventListener('pointermove', this.onPointerMove);
-    window.addEventListener('pointerup', this.onPointerUp);
-    window.addEventListener('pointercancel', this.onPointerUp);
-    canvas.addEventListener('wheel', this.onWheel, { passive: false });
-  }
-
-  private unbindEvents(canvas: HTMLCanvasElement): void {
-    canvas.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('pointercancel', this.onPointerUp);
-    canvas.removeEventListener('wheel', this.onWheel);
-  }
-
-  private readonly onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 || this.docInfo.pageCount <= 0) return;
-    this.pointerDown = true;
-    this.pointerMoved = false;
-    this.dragStartX = e.clientX;
-    this.dragStartY = e.clientY;
-    this.dragLastX = e.clientX;
-    this.dragLastTimeMs = performance.now();
-    this.dragVelocity = 0;
-
-    if (this.zoom > 1.01) {
-      this.isPanning = true;
-      this.panLastX = e.clientX;
-      this.panLastY = e.clientY;
-      return;
-    }
-
-    const rect = this.container?.getBoundingClientRect();
-    if (!rect) return;
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-    const cornerBias = clamp((0.5 - relY) * 2, -1, 1);
-
-    const candidate = this.pickDraggableSheet(relX < 0.5 ? 'left' : 'right');
-    if (candidate) {
-      this.draggingSheet = candidate;
-      this.dragStartProgress = candidate.progress;
-      candidate.targetCornerBias = cornerBias;
-      candidate.cornerBias = cornerBias;
-      this.setAnimating(true);
-      this.rafLoop.requestFrame();
-    }
-  };
-
-  private readonly onPointerMove = (e: PointerEvent): void => {
-    if (!this.pointerDown) return;
-    const dx = e.clientX - this.dragStartX;
-    const dy = e.clientY - this.dragStartY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-      this.pointerMoved = true;
-    }
-
-    if (this.isPanning) {
-      const moveX = e.clientX - this.panLastX;
-      const moveY = e.clientY - this.panLastY;
-      this.panLastX = e.clientX;
-      this.panLastY = e.clientY;
-      const worldScale = (this.pageHeight * 1.2) / Math.max(1, this.viewportHeight * this.zoom);
-      const maxPanX = this.pageWidth * (this.zoom - 1) * 0.75;
-      const maxPanY = this.pageHeight * (this.zoom - 1) * 0.45;
-      this.targetPanX = clamp(this.targetPanX + moveX * worldScale, -maxPanX, maxPanX);
-      this.targetPanY = clamp(this.targetPanY - moveY * worldScale, -maxPanY, maxPanY);
-      this.rafLoop.requestFrame();
-      return;
-    }
-
-    if (this.draggingSheet) {
-      const now = performance.now();
-      const dtMs = Math.max(8, now - this.dragLastTimeMs);
-      const stepDx = e.clientX - this.dragLastX;
-      const dragSpanPx = Math.max(160, this.viewportWidth * 0.48);
-      const deltaProgress = -dx / dragSpanPx;
-      this.dragVelocity = (-stepDx / dragSpanPx) / (dtMs / 1000);
-      this.dragLastX = e.clientX;
-      this.dragLastTimeMs = now;
-
-      this.draggingSheet.progress = clamp(this.dragStartProgress + deltaProgress, 0.01, 0.99);
-      this.draggingSheet.targetProgress = this.draggingSheet.progress;
-
-      const rect = this.container?.getBoundingClientRect();
-      if (rect) {
-        const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-        this.draggingSheet.cornerBias = clamp((0.5 - relY) * 2, -1, 1);
-        this.draggingSheet.targetCornerBias = this.draggingSheet.cornerBias;
-      }
-      this.rafLoop.requestFrame();
-    }
-  };
-
-  private readonly onPointerUp = (e: PointerEvent): void => {
-    if (!this.pointerDown) return;
-    this.pointerDown = false;
-    this.isPanning = false;
-
-    const sheet = this.draggingSheet;
-    this.draggingSheet = null;
-
-    if (sheet) {
-      const commitByDistance =
-        this.dragStartProgress < 0.5 ? sheet.progress > 0.35 : sheet.progress < 0.65;
-      const commitByInertia =
-        this.dragStartProgress < 0.5 ? this.dragVelocity > 0.9 : this.dragVelocity < -0.9;
-
-      if (!this.pointerMoved) {
-        // Clean click on left or right side flips a page
-        const rect = this.container?.getBoundingClientRect();
-        const relX = rect ? (e.clientX - rect.left) / Math.max(1, rect.width) : 0.5;
-        if (relX < 0.5) {
-          this.prev();
-        } else {
-          this.next();
-        }
-        return;
-      }
-
-      if (commitByDistance || commitByInertia) {
-        sheet.velocity = clamp(this.dragVelocity, -3.5, 3.5);
-        sheet.targetCornerBias = 0;
-        const goingForward =
-          this.direction === 'rtl'
-            ? this.dragStartProgress > 0.5
-            : this.dragStartProgress < 0.5;
-        const step = this.pageMode === 'single' ? 1 : 2;
-        const delta = goingForward
-          ? this.direction === 'rtl'
-            ? -step
-            : step
-          : this.direction === 'rtl'
-            ? step
-            : -step;
-        this.gotoPage(clamp(this.currentPage + delta, 1, this.docInfo.pageCount));
-      } else {
-        // Spring rebound back to resting state
-        sheet.targetProgress = this.dragStartProgress;
-        sheet.targetCornerBias = 0;
-        sheet.velocity = clamp(this.dragVelocity * 0.5, -2, 2);
+  private bindEvents(host: HTMLElement): void {
+    const unbind = bindPageGestures(host, {
+      pages: () => this.getSpreadLayouts(),
+      zoomed: () => this.zoom > 1.01,
+      pan: (dx, dy) => {
+        const worldScale = (this.pageHeight * 1.2) / Math.max(1, this.viewportHeight * this.zoom);
+        const maxPanX = this.pageWidth * (this.zoom - 1) * 0.75;
+        const maxPanY = this.pageHeight * (this.zoom - 1) * 0.45;
+        this.targetPanX = clamp(this.targetPanX + dx * worldScale, -maxPanX, maxPanX);
+        this.targetPanY = clamp(this.targetPanY - dy * worldScale, -maxPanY, maxPanY);
         this.rafLoop.requestFrame();
-      }
-      return;
-    }
-
-    if (!this.pointerMoved && this.zoom <= 1.01) {
-      const rect = this.container?.getBoundingClientRect();
-      const relX = rect ? (e.clientX - rect.left) / Math.max(1, rect.width) : 0.5;
-      if (relX < 0.5) {
-        this.prev();
-      } else {
-        this.next();
-      }
-    }
-  };
+      },
+      tap: (right) => right ? this.next() : this.prev(),
+      drag: (right, amount, corner) => {
+        if (!this.draggingSheet) {
+          const forward = right !== (this.direction === 'rtl');
+          const index = this.currentSpreadIndex - (forward ? 0 : 1);
+          const sheet = this.sheets.find(s => s.visible && s.sheetIndex === index);
+          if (!sheet || (forward && this.currentSpreadIndex >= getMaxSpreadIndex(this.docInfo.pageCount, this.pageMode))) return;
+          this.draggingSheet = sheet;
+          this.dragStartProgress = sheet.targetProgress;
+          this.animatingFlag = true;
+        }
+        const sheet = this.draggingSheet;
+        sheet.progress = this.dragStartProgress === 0 ? amount : 1 - amount;
+        sheet.velocity = 0;
+        sheet.cornerBias = corner;
+        this.rafLoop.requestFrame();
+      },
+      release: (commit, velocity) => {
+        const sheet = this.draggingSheet;
+        if (!sheet) return;
+        this.draggingSheet = null;
+        sheet.velocity = velocity;
+        if (commit) {
+          const forward = sheet.sheetIndex === this.currentSpreadIndex;
+          if (forward !== (this.direction === 'rtl')) this.next();
+          else this.prev();
+        }
+        this.rafLoop.requestFrame();
+      },
+    });
+    host.addEventListener('wheel', this.onWheel, { passive: false });
+    this.unbindGestures = () => {
+      unbind();
+      host.removeEventListener('wheel', this.onWheel);
+    };
+  }
 
   private readonly onWheel = (e: WheelEvent): void => {
     if (Math.abs(e.deltaY) < 1) return;
     e.preventDefault();
     this.zoomBy(e.deltaY < 0 ? 1 : -1);
   };
-
-  private pickDraggableSheet(side: 'left' | 'right'): SheetSlot | null {
-    const targetSheetIdx =
-      side === 'right'
-        ? this.direction === 'rtl'
-          ? this.currentSpreadIndex - 1
-          : this.currentSpreadIndex
-        : this.direction === 'rtl'
-          ? this.currentSpreadIndex
-          : this.currentSpreadIndex - 1;
-
-    for (const slot of this.sheets) {
-      if (slot.visible && slot.sheetIndex === targetSheetIdx) {
-        return slot;
-      }
-    }
-    return null;
-  }
 }
 
 export { spreadIndexToPage };

@@ -46,6 +46,7 @@ interface ToolbarProps {
   onGotoPage: (page: number) => void;
   onToggleAutoPlay: () => void;
   onToggleSidebar: (panel: Exclude<ActiveSidebar, 'none'>) => void;
+  onZoomToggle: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onToggleFullscreen: () => void;
@@ -79,6 +80,7 @@ export function Toolbar({
   onGotoPage,
   onToggleAutoPlay,
   onToggleSidebar,
+  onZoomToggle,
   onZoomIn,
   onZoomOut,
   onToggleFullscreen,
@@ -94,6 +96,8 @@ export function Toolbar({
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [draftPage, setDraftPage] = useState(String(currentPage));
+  const scrubbing = useRef(false);
+  const [preview, setPreview] = useState<number | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
@@ -132,7 +136,7 @@ export function Toolbar({
 
   const handlePageSubmit = (e: FormEvent) => {
     e.preventDefault();
-    commitPage();
+    e.currentTarget.querySelector('input')?.blur();
   };
 
   const closeMoreMenu = () => {
@@ -153,9 +157,11 @@ export function Toolbar({
     const rect = btn.getBoundingClientRect();
     menu.style.position = 'fixed';
     menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
-    menu.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 8)}px`;
+    const above = rect.top > window.innerHeight / 2;
+    menu.style.bottom = above ? (window.innerHeight - rect.top + 10) + 'px' : 'auto';
+    menu.style.top = above ? 'auto' : (rect.bottom + 10) + 'px';
+    menu.style.maxHeight = (Math.max(rect.top, window.innerHeight - rect.bottom) - 20) + 'px';
     menu.style.left = 'auto';
-    menu.style.top = 'auto';
   };
 
   return (
@@ -179,11 +185,12 @@ export function Toolbar({
           inputMode="numeric"
           aria-label="Go to page"
           value={draftPage}
+          onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => setDraftPage(e.target.value)}
           onBlur={commitPage}
         />
         <label className="fb-page-label" htmlFor={pageInputId}>
-          {currentPage}/{totalPages || 0}
+          <strong>{preview ?? currentPage}</strong> / {totalPages || 0}
         </label>
       </form>
 
@@ -197,6 +204,36 @@ export function Toolbar({
       >
         <ChevronRightIcon />
       </button>
+
+      <input
+        className="fb-scrubber"
+        style={{ backgroundSize: (100 * ((preview ?? currentPage) - 1) / Math.max(1, totalPages - 1)) + '% 3px' }}
+        type="range"
+        aria-label="Browse pages"
+        dir={direction}
+        min={1}
+        max={Math.max(1, totalPages)}
+        disabled={totalPages < 2}
+        value={preview ?? currentPage}
+        onPointerDown={(e) => {
+          scrubbing.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onChange={(e) => {
+          const page = e.currentTarget.valueAsNumber;
+          if (scrubbing.current) setPreview(page);
+          else onGotoPage(page);
+        }}
+        onPointerUp={(e) => {
+          scrubbing.current = false;
+          onGotoPage(e.currentTarget.valueAsNumber);
+          setPreview(null);
+        }}
+        onLostPointerCapture={() => {
+          scrubbing.current = false;
+          setPreview(null);
+        }}
+      />
 
       {showAutoPlay && (
         <button
@@ -214,7 +251,7 @@ export function Toolbar({
       {hasOutline && (
         <button
           type="button"
-          className={`fb-btn ${activeSidebar === 'outline' ? 'fb-active' : ''}`}
+          className={`fb-btn fb-outline-button ${activeSidebar === 'outline' ? 'fb-active' : ''}`}
           aria-label="Toggle Outline/Bookmark"
           aria-pressed={activeSidebar === 'outline'}
           title="Toggle Outline/Bookmark"
@@ -237,18 +274,7 @@ export function Toolbar({
 
       <button
         type="button"
-        className="fb-btn fb-hide-compact"
-        aria-label="Zoom In"
-        title="Zoom In"
-        disabled={zoom >= maxZoom - 0.01}
-        onClick={onZoomIn}
-      >
-        <ZoomInIcon />
-      </button>
-
-      <button
-        type="button"
-        className="fb-btn fb-hide-compact"
+        className="fb-btn fb-hide-medium"
         aria-label="Zoom Out"
         title="Zoom Out"
         disabled={zoom <= minZoom + 0.01}
@@ -259,7 +285,28 @@ export function Toolbar({
 
       <button
         type="button"
-        className="fb-btn"
+        className="fb-btn fb-zoom-level"
+        onClick={onZoomToggle}
+        title={zoom > 1.01 ? 'Fit to screen' : 'Enlarge page'}
+        aria-label={zoom > 1.01 ? 'Fit to screen' : 'Enlarge page'}
+      >
+        {Math.round(zoom * 100)}%
+      </button>
+
+      <button
+        type="button"
+        className="fb-btn fb-hide-medium"
+        aria-label="Zoom In"
+        title="Zoom In"
+        disabled={zoom >= maxZoom - 0.01}
+        onClick={onZoomIn}
+      >
+        <ZoomInIcon />
+      </button>
+
+      <button
+        type="button"
+        className="fb-btn fb-hide-medium"
         aria-label="Toggle Fullscreen"
         title="Toggle Fullscreen"
         onClick={onToggleFullscreen}
@@ -299,6 +346,30 @@ export function Toolbar({
         role="menu"
         aria-label="More actions"
       >
+        <button
+          type="button"
+          className="fb-menu-item fb-compact-action"
+          role="menuitem"
+          onClick={() => {
+            closeMoreMenu();
+            onOpenShare();
+          }}
+        >
+          <ShareIcon />
+          <span>Share</span>
+        </button>
+        <button
+          type="button"
+          className="fb-menu-item fb-compact-action"
+          role="menuitem"
+          onClick={() => {
+            closeMoreMenu();
+            onToggleFullscreen();
+          }}
+        >
+          <FullscreenIcon />
+          <span>Toggle fullscreen</span>
+        </button>
         {enableSearch && (
           <button
             type="button"

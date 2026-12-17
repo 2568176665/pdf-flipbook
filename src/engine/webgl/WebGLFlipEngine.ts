@@ -85,7 +85,6 @@ export class WebGLFlipEngine implements FlipEngine {
   private panY = 0;
   // Matches the online layout, where the book sits slightly above the vertical
   // centre so the bottom toolbar never overlaps the lower page edge/shadow.
-  private readonly bookOffsetY = 0.0645;
   private targetPanX = 0;
   private targetPanY = 0;
 
@@ -196,6 +195,7 @@ export class WebGLFlipEngine implements FlipEngine {
   public gotoPage(page: number, immediate = false): void {
     if (this.docInfo.pageCount <= 0) return;
     const clampedPage = clamp(Math.round(page), 1, this.docInfo.pageCount);
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) immediate = true;
     const targetSpread = pageToSpreadIndex(clampedPage, this.pageMode);
 
     if (clampedPage === this.currentPage && targetSpread === this.currentSpreadIndex && !immediate) {
@@ -663,15 +663,16 @@ export class WebGLFlipEngine implements FlipEngine {
     const panDiffX = this.targetPanX - this.panX;
     const panDiffY = this.targetPanY - this.panY;
     if (Math.abs(panDiffX) > 0.0005 || Math.abs(panDiffY) > 0.0005) {
-      this.panX += panDiffX * Math.min(1, dt * 16);
-      this.panY += panDiffY * Math.min(1, dt * 16);
+      this.panX += panDiffX * Math.min(1, dt * 26);
+      this.panY += panDiffY * Math.min(1, dt * 26);
       needsMoreFrames = true;
     } else {
       this.panX = this.targetPanX;
       this.panY = this.targetPanY;
+      if (panDiffX || panDiffY) this.emitSpreadLayouts();
     }
 
-    this.bookGroup.position.y = this.panY + this.bookOffsetY;
+    this.bookGroup.position.y = this.panY;
 
     let anySheetMoving = false;
     let maxTurnFactor = 0;
@@ -807,7 +808,7 @@ export class WebGLFlipEngine implements FlipEngine {
     const spreadWidth = this.pageMode === 'single' ? this.pageWidth : this.pageWidth * 2;
     const aspect = Math.max(0.2, this.viewportWidth / Math.max(1, this.viewportHeight));
 
-    const padFactor = 1.1613;
+    const padFactor = 1.075;
     const distV = (this.pageHeight * padFactor) / (2 * Math.tan(fovRad / 2));
     const distH = (spreadWidth * padFactor) / (2 * Math.tan(fovRad / 2) * aspect);
     const baseDist = Math.max(distV, distH);
@@ -815,11 +816,12 @@ export class WebGLFlipEngine implements FlipEngine {
     this.camera.aspect = aspect;
     this.camera.position.z = baseDist / this.zoom;
     this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
   }
 
   private projectLocalToScreen(x: number, y: number, z: number): { x: number; y: number } {
     if (!this.camera) return { x: 0, y: 0 };
-    const v = new THREE.Vector3(x + this.panX, y + this.panY + this.bookOffsetY, z);
+    const v = new THREE.Vector3(x + this.panX, y + this.panY, z);
     v.project(this.camera);
     return {
       x: ((v.x + 1) * 0.5) * this.viewportWidth,
@@ -838,9 +840,11 @@ export class WebGLFlipEngine implements FlipEngine {
       pages: () => this.getSpreadLayouts(),
       zoomed: () => this.zoom > 1.01,
       pan: (dx, dy) => {
-        const worldScale = (this.pageHeight * 1.2) / Math.max(1, this.viewportHeight * this.zoom);
-        const maxPanX = this.pageWidth * (this.zoom - 1) * 0.75;
-        const maxPanY = this.pageHeight * (this.zoom - 1) * 0.45;
+        if (!this.camera) return;
+        const worldScale = 2 * this.camera.position.z * Math.tan(this.camera.fov * Math.PI / 360) / this.viewportHeight;
+        const halfWidth = this.pageWidth * this.getVisiblePages().length / 2;
+        const maxPanX = Math.max(0, halfWidth - (this.viewportWidth / 2 - 16) * worldScale);
+        const maxPanY = Math.max(0, this.pageHeight / 2 - (this.viewportHeight / 2 - 16) * worldScale);
         this.targetPanX = clamp(this.targetPanX + dx * worldScale, -maxPanX, maxPanX);
         this.targetPanY = clamp(this.targetPanY - dy * worldScale, -maxPanY, maxPanY);
         this.rafLoop.requestFrame();

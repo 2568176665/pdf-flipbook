@@ -232,3 +232,52 @@ for (const engine of ['css', 'webgl']) {
     await page.close();
   });
 }
+
+test('reading controls: preview a page before committing and reset zoom', async ({ page }) => {
+  await setupFixturePdfRoute(page);
+  await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&duration=180');
+  await waitForViewerReady(page);
+  const root = page.locator('.fb-root');
+  const slider = page.getByRole('slider', { name: 'Browse pages' });
+  const box = await slider.boundingBox();
+  if (!box) throw new Error('Missing page slider');
+  await page.mouse.move(box.x + 6, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 6, box.y + box.height / 2, { steps: 7 });
+  await expect(page.locator('.fb-page-label strong')).toHaveText('8');
+  await expect(root).toHaveAttribute('data-page', '1');
+  await page.mouse.up();
+  await expect(root).toHaveAttribute('data-page', '8');
+  await slider.press('ArrowLeft');
+  await expect(root).toHaveAttribute('data-page', '7');
+  const input = page.getByLabel('Go to page');
+  await input.fill('3');
+  await input.press('Enter');
+  await expect(root).toHaveAttribute('data-page', '3');
+  await page.getByRole('button', { name: 'Enlarge page' }).click();
+  await expect(root).toHaveClass(/fb-zoomed/);
+  await page.getByRole('button', { name: 'Fit to screen' }).click();
+  await expect(root).not.toHaveClass(/fb-zoomed/);
+});
+
+test('reading controls: small screen page and controls stay separate', async ({ browser }) => {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+  });
+  await setupFixturePdfRoute(page);
+  await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&duration=2500');
+  await waitForViewerReady(page);
+  const sheet = page.locator('.fb-pdf-page-overlay');
+  const bounds = await sheet.boundingBox();
+  const contact = await page.getByRole('button', { name: 'Contact Us' }).boundingBox();
+  const toolbar = await page.locator('.fb-toolbar').boundingBox();
+  if (!bounds || !contact || !toolbar) throw new Error('Incomplete mobile controls');
+  expect(bounds.width).toBeGreaterThan(280);
+  expect(bounds.y + bounds.height).toBeLessThan(contact.y);
+  expect(toolbar.x + toolbar.width).toBeLessThan(contact.x);
+  await page.touchscreen.tap(255, 270);
+  await expect(sheet).toHaveAttribute('data-page-number', '2', { timeout: 1000 });
+  await page.getByRole('button', { name: 'More', exact: true }).tap();
+  await expect(page.getByRole('menuitem', { name: 'Share' })).toBeVisible();
+  await page.close();
+});

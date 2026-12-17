@@ -394,11 +394,13 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
     // Keyboard shortcuts
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
-        const target = e.target as HTMLElement | null;
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+        const target = e.composedPath()[0] as HTMLElement | null;
         if (
           target &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
+            target.closest('dialog, [popover], select') ||
             target.isContentEditable)
         ) {
           return;
@@ -615,6 +617,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
             onGotoPage={handleGotoPage}
             onToggleAutoPlay={() => store.getState().setAutoPlay(!autoPlay)}
             onToggleSidebar={(panel) => store.getState().toggleSidebar(panel)}
+            onZoomToggle={() => engineRef.current?.setZoom(zoom > 1.01 ? 1 : 1.75)}
             onZoomIn={() => engineRef.current?.zoomBy(1)}
             onZoomOut={() => engineRef.current?.zoomBy(-1)}
             onToggleFullscreen={handleToggleFullscreen}

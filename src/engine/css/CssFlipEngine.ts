@@ -77,7 +77,6 @@ export class CssFlipEngine implements FlipEngine {
   private targetPanY = 0;
 
   private bookShiftX = 0;
-  private bookOffsetY = -19;
 
   private draggingSheet: CssSheetSlot | null = null;
   private unbindGestures?: () => void;
@@ -95,7 +94,6 @@ export class CssFlipEngine implements FlipEngine {
     if (this.disposed) return;
     this.viewportWidth = Math.max(container.clientWidth, 320);
     this.viewportHeight = Math.max(container.clientHeight, 240);
-    this.bookOffsetY = -Math.round(this.viewportHeight * 0.0264);
 
     const stage = document.createElement('div');
     stage.className = 'fb-css-stage';
@@ -133,6 +131,7 @@ export class CssFlipEngine implements FlipEngine {
   public gotoPage(page: number, immediate = false): void {
     if (this.docInfo.pageCount <= 0) return;
     const clamped = clamp(Math.round(page), 1, this.docInfo.pageCount);
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) immediate = true;
     const targetSpread = pageToSpreadIndex(clamped, this.pageMode);
 
     if (clamped === this.currentPage && targetSpread === this.currentSpreadIndex && !immediate) {
@@ -228,7 +227,6 @@ export class CssFlipEngine implements FlipEngine {
     if (this.disposed) return;
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
-    this.bookOffsetY = -Math.round(this.viewportHeight * 0.0264);
     this.computeBookDimensions();
     this.syncBookLayout(true);
     this.applyDomTransforms();
@@ -271,7 +269,7 @@ export class CssFlipEngine implements FlipEngine {
     const w = this.pageCssWidth * this.zoom;
     const h = this.pageCssHeight * this.zoom;
     const centerX = this.viewportWidth * 0.5 + this.bookShiftX * this.zoom + this.panX;
-    const topY = (this.viewportHeight - h) * 0.5 + this.panY + this.bookOffsetY;
+    const topY = (this.viewportHeight - h) * 0.5 + this.panY;
 
     return visible.map((pageNumber) => {
       const isRightSide =
@@ -357,8 +355,8 @@ export class CssFlipEngine implements FlipEngine {
   }
 
   private computeBookDimensions(): void {
-    const padX = Math.min(80, this.viewportWidth * 0.1);
-    const padY = Math.min(90, this.viewportHeight * 0.14);
+    const padX = this.viewportWidth * 0.07;
+    const padY = this.viewportHeight * 0.07;
     const availW = Math.max(180, this.viewportWidth - padX);
     const availH = Math.max(180, this.viewportHeight - padY);
     const ratio = clamp(this.docInfo.pageAspectRatio || 0.707, 0.4, 1.8);
@@ -547,12 +545,13 @@ export class CssFlipEngine implements FlipEngine {
     const panDiffX = this.targetPanX - this.panX;
     const panDiffY = this.targetPanY - this.panY;
     if (Math.abs(panDiffX) > 0.25 || Math.abs(panDiffY) > 0.25) {
-      this.panX += panDiffX * Math.min(1, dt * 16);
-      this.panY += panDiffY * Math.min(1, dt * 16);
+      this.panX += panDiffX * Math.min(1, dt * 26);
+      this.panY += panDiffY * Math.min(1, dt * 26);
       needsMore = true;
     } else {
       this.panX = this.targetPanX;
       this.panY = this.targetPanY;
+      if (panDiffX || panDiffY) this.emitSpreadLayouts();
     }
 
     let anyMoving = false;
@@ -592,7 +591,7 @@ export class CssFlipEngine implements FlipEngine {
       this.shadowEl.style.left = (1 - left) * 50 + '%';
     }
     this.bookEl.style.transform =
-      `translate3d(${(this.bookShiftX * this.zoom + this.panX).toFixed(2)}px, ${(this.panY + this.bookOffsetY).toFixed(2)}px, 0) scale(${this.zoom.toFixed(4)})`;
+      `translate3d(${(this.bookShiftX * this.zoom + this.panX).toFixed(2)}px, ${this.panY.toFixed(2)}px, 0) scale(${this.zoom.toFixed(4)})`;
 
     const activeSpread = this.currentSpreadIndex;
     const facing = Math.min(left, right);
@@ -636,8 +635,9 @@ export class CssFlipEngine implements FlipEngine {
       pages: () => this.getSpreadLayouts(),
       zoomed: () => this.zoom > 1.01,
       pan: (dx, dy) => {
-        const maxPanX = this.pageCssWidth * (this.zoom - 1);
-        const maxPanY = this.pageCssHeight * (this.zoom - 1) * 0.5;
+        const width = this.pageCssWidth * this.zoom * this.getVisiblePages().length;
+        const maxPanX = Math.max(0, (width - this.viewportWidth) / 2 + 16);
+        const maxPanY = Math.max(0, (this.pageCssHeight * this.zoom - this.viewportHeight) / 2 + 16);
         this.targetPanX = clamp(this.targetPanX + dx, -maxPanX, maxPanX);
         this.targetPanY = clamp(this.targetPanY + dy, -maxPanY, maxPanY);
         this.rafLoop.requestFrame();

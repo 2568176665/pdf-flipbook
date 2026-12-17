@@ -89,6 +89,11 @@ export class PdfService implements PageRenderExecutor {
       cMapUrl: cMapUrl ?? '/cmaps/',
       cMapPacked: true,
       enableXfa: false,
+      // Fetch only the byte ranges needed for the visible pages. Servers
+      // without Accept-Ranges fall back to a full download transparently.
+      disableStream: true,
+      disableAutoFetch: true,
+      rangeChunkSize: 131072,
     });
     this.loadingTask = loadingTask;
     let loadedDoc: PDFDocumentProxy | null = null;

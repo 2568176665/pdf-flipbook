@@ -36,6 +36,12 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 运行 `npm run test:e2e -- -g "Visual regression"` 可单独对比视觉基准。Playwright 使用本地 Vite 开发服务器和测试生成的 PDF，在 1280 × 720 视口下检查 WebGL 的四档 DPR 和 CSS 降级引擎的 DPR 1，每组均覆盖明暗主题。仓库内的截图基准对应 Windows Chromium。
 
+## 加载性能与部署
+
+- PDF.js 按需分段请求 PDF，服务器需支持 HTTP Range（返回 `Accept-Ranges: bytes` 与 `206 Partial Content`）；本地开发与 `vite preview` 已通过 `vite.config.ts` 中的中间件声明。不支持 Range 的静态服务器会回退为完整下载。
+- 生产环境建议为 JS 与 PDF.js Worker 开启 gzip/brotli；`vite preview` 已自动压缩。
+- 默认画册 PDF 已压缩图片并移除重复的页面元数据；替换 `public/pdf/Product Catalog.pdf` 时建议保留线性化结构并压缩图片。
+
 ## 嵌入方式
 
 先运行 `npm run build:lib`。以下示例使用支持 ESM 的打包工具，路径相对于项目根目录。宿主项目需安装 React、React DOM、Three.js 和 pdfjs-dist，并提供 `public/cmaps/`、`public/images/` 和 `public/sound/` 对应的静态资源。组件容器需设置高度。

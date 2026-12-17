@@ -89,6 +89,25 @@ afterEach(() => {
 });
 
 describe('PdfService document generations and cleanup', () => {
+  it('loads PDFs with range streaming and deferred auto-fetch', async () => {
+    const service = new PdfService();
+    const doc = createDocument({ numPages: 1 });
+    pdfMocks.getDocument.mockReturnValueOnce(createLoadingTask(Promise.resolve(doc)));
+
+    await service.load('/catalog.pdf', '/cmaps/');
+
+    expect(pdfMocks.getDocument).toHaveBeenCalledWith(expect.objectContaining({
+      url: '/catalog.pdf',
+      cMapUrl: '/cmaps/',
+      cMapPacked: true,
+      enableXfa: false,
+      disableStream: true,
+      disableAutoFetch: true,
+      rangeChunkSize: 131072,
+    }));
+    await service.dispose();
+  });
+
   it('ignores a late page request from an older document without touching the new one', async () => {
     const service = new PdfService();
     const pageA = createDeferred<unknown>();

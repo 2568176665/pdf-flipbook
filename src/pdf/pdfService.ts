@@ -26,16 +26,29 @@ export interface PdfSearchMatch {
   matchCount: number;
 }
 
-export interface PdfLinkTargetResolver {
-  navigateToPage: (pageNumber: number) => void;
-}
-
 export class PdfService implements PageRenderExecutor {
   private loadingTask: PDFDocumentLoadingTask | null = null;
   private document: PDFDocumentProxy | null = null;
   private readonly pageCache = new Map<number, PDFPageProxy>();
   private readonly refPageCache = new Map<string, number>();
+  /** Monotonic id of the active document load; stale async work checks this. */
+  private generation = 0;
   private disposed = false;
+
+  public getGeneration(): number {
+    return this.generation;
+  }
+
+  /** Viewer page objects retained outside the texture cache. */
+  public getRetainedPageCount(): number {
+    return this.pageCache.size;
+  }
+
+  private staleError(): Error {
+    const err = new Error('PDF document was replaced or disposed');
+    err.name = 'RenderingCancelledException';
+    return err;
+  }
 
   public async load(
     source: string | Uint8Array | ArrayBuffer,
@@ -47,51 +60,97 @@ export class PdfService implements PageRenderExecutor {
     outline: OutlineNode[];
   }> {
     ensurePdfWorkerConfigured();
+    const generation = ++this.generation;
     this.disposed = false;
+
+    const previousTask = this.loadingTask;
+    const previousDoc = this.document;
+    this.loadingTask = null;
+    this.document = null;
+    this.pageCache.clear();
+    this.refPageCache.clear();
+    if (previousTask) {
+      void previousTask.destroy().catch(() => {
+        // Previous document is already gone
+      });
+    } else if (previousDoc) {
+      void previousDoc.destroy().catch(() => {
+        // Previous document is already gone
+      });
+    }
 
     const srcParam =
       typeof source === 'string'
         ? { url: source }
         : { data: source instanceof ArrayBuffer ? new Uint8Array(source) : source };
 
-    this.loadingTask = pdfjsLib.getDocument({
+    const loadingTask = pdfjsLib.getDocument({
       ...srcParam,
       cMapUrl: cMapUrl ?? '/cmaps/',
       cMapPacked: true,
       enableXfa: false,
     });
+    this.loadingTask = loadingTask;
+    let loadedDoc: PDFDocumentProxy | null = null;
 
-    const doc = await this.loadingTask.promise;
-    if (this.disposed) {
-      await doc.destroy();
-      throw new Error('PdfService disposed during load');
-    }
-
-    this.document = doc;
-
-    const firstPage = await this.getPageProxy(1);
-    const viewport = firstPage.getViewport({ scale: 1 });
-    const aspectRatio = viewport.width / Math.max(1, viewport.height);
-
-    let title = '';
     try {
-      const metadata = await doc.getMetadata();
-      const info = metadata.info as Record<string, unknown> | undefined;
-      if (info && typeof info['Title'] === 'string') {
-        title = info['Title'].trim();
+      const doc = await loadingTask.promise;
+      if (this.disposed || generation !== this.generation) {
+        await doc.destroy().catch(() => {
+          // Ignore destroy errors on stale document
+        });
+        throw this.staleError();
       }
-    } catch {
-      // Metadata is optional
+
+      this.document = doc;
+      loadedDoc = doc;
+
+      const firstPage = await this.getPageProxyForGeneration(1, generation, doc);
+      if (this.disposed || generation !== this.generation || !this.document) {
+        throw this.staleError();
+      }
+      const viewport = firstPage.getViewport({ scale: 1 });
+      const aspectRatio = viewport.width / Math.max(1, viewport.height);
+
+      let title = '';
+      try {
+        const metadata = await doc.getMetadata();
+        const info = metadata.info as Record<string, unknown> | undefined;
+        if (info && typeof info['Title'] === 'string') {
+          title = info['Title'].trim();
+        }
+      } catch {
+        // Metadata is optional
+      }
+
+      if (this.disposed || generation !== this.generation) {
+        throw this.staleError();
+      }
+      const outline = await this.extractOutline(generation, doc);
+      if (this.disposed || generation !== this.generation) {
+        throw this.staleError();
+      }
+
+      return {
+        pageCount: doc.numPages,
+        aspectRatio,
+        title,
+        outline,
+      };
+    } catch (err) {
+      if (generation === this.generation && this.loadingTask === loadingTask) {
+        this.loadingTask = null;
+        if (this.document === loadedDoc) {
+          this.document = null;
+        }
+        this.pageCache.clear();
+        this.refPageCache.clear();
+        void loadingTask.destroy().catch(() => {
+          // Ignore cleanup errors after a failed load
+        });
+      }
+      throw err;
     }
-
-    const outline = await this.extractOutline();
-
-    return {
-      pageCount: doc.numPages,
-      aspectRatio,
-      title,
-      outline,
-    };
   }
 
   public getDocumentProxy(): PDFDocumentProxy | null {
@@ -99,14 +158,29 @@ export class PdfService implements PageRenderExecutor {
   }
 
   public async getPageProxy(pageNumber: number): Promise<PDFPageProxy> {
-    if (this.disposed || !this.document) {
+    const generation = this.generation;
+    const doc = this.document;
+    if (this.disposed || !doc) {
       throw new Error('PDF document not loaded');
     }
     const existing = this.pageCache.get(pageNumber);
     if (existing) return existing;
-    const page = await this.document.getPage(pageNumber);
-    if (this.disposed) {
-      throw new Error('PdfService disposed');
+    return this.getPageProxyForGeneration(pageNumber, generation, doc);
+  }
+
+  private async getPageProxyForGeneration(
+    pageNumber: number,
+    generation: number,
+    doc: PDFDocumentProxy,
+  ): Promise<PDFPageProxy> {
+    if (this.disposed || generation !== this.generation || this.document !== doc) {
+      throw this.staleError();
+    }
+    const existing = this.pageCache.get(pageNumber);
+    if (existing) return existing;
+    const page = await doc.getPage(pageNumber);
+    if (this.disposed || generation !== this.generation || this.document !== doc) {
+      throw this.staleError();
     }
     this.pageCache.set(pageNumber, page);
     return page;
@@ -121,6 +195,7 @@ export class PdfService implements PageRenderExecutor {
     task: CancelableRenderTask;
     toBitmap: () => Promise<{ bitmap: ImageBitmap; width: number; height: number }>;
   } {
+    const generation = this.generation;
     let activeRenderTask: { promise: Promise<void>; cancel: () => void } | null = null;
     let cancelled = false;
 
@@ -130,7 +205,7 @@ export class PdfService implements PageRenderExecutor {
 
     const promise = (async () => {
       const page = await this.getPageProxy(pageNumber);
-      if (cancelled || this.disposed) {
+      if (cancelled || this.disposed || generation !== this.generation) {
         const err = new Error('Rendering cancelled');
         err.name = 'RenderingCancelledException';
         throw err;
@@ -160,10 +235,21 @@ export class PdfService implements PageRenderExecutor {
       });
       activeRenderTask = renderTask;
 
-      if (cancelled || this.disposed) {
+      if (cancelled || this.disposed || generation !== this.generation) {
         renderTask.cancel();
       }
-      await renderTask.promise;
+      try {
+        await renderTask.promise;
+      } catch (error) {
+        canvas.width = 0;
+        canvas.height = 0;
+        throw error;
+      }
+      if (cancelled || this.disposed || generation !== this.generation) {
+        canvas.width = 0;
+        canvas.height = 0;
+        throw this.staleError();
+      }
     })();
 
     const task: CancelableRenderTask = {
@@ -185,8 +271,22 @@ export class PdfService implements PageRenderExecutor {
       width: number;
       height: number;
     }> => {
+      if (cancelled || this.disposed || generation !== this.generation) {
+        throw this.staleError();
+      }
       if (typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(canvas);
+        let bitmap: ImageBitmap;
+        try {
+          bitmap = await createImageBitmap(canvas);
+        } catch (error) {
+          canvas.width = 0;
+          canvas.height = 0;
+          throw error;
+        }
+        if (cancelled || this.disposed || generation !== this.generation) {
+          if (typeof bitmap.close === 'function') bitmap.close();
+          throw this.staleError();
+        }
         const result = {
           bitmap,
           width: canvas.width,
@@ -198,6 +298,9 @@ export class PdfService implements PageRenderExecutor {
         return result;
       }
       // Fallback shim for non-browser unit test environments
+      if (cancelled || this.disposed || generation !== this.generation) {
+        throw this.staleError();
+      }
       return {
         bitmap: canvas as unknown as ImageBitmap,
         width: canvas.width,
@@ -211,10 +314,15 @@ export class PdfService implements PageRenderExecutor {
   public async resolveDestinationPage(
     dest: string | unknown[] | null,
   ): Promise<number | null> {
-    if (!this.document || !dest) return null;
+    const generation = this.generation;
+    const doc = this.document;
+    if (!doc || !dest || this.disposed) return null;
     try {
       const explicitDest =
-        typeof dest === 'string' ? await this.document.getDestination(dest) : dest;
+        typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+      if (this.disposed || generation !== this.generation || this.document !== doc) {
+        return null;
+      }
       if (!Array.isArray(explicitDest) || explicitDest.length === 0) return null;
       const ref = explicitDest[0];
       if (typeof ref === 'number') {
@@ -225,9 +333,12 @@ export class PdfService implements PageRenderExecutor {
         const cacheKey = `${refObj.num}:${refObj.gen}`;
         const cached = this.refPageCache.get(cacheKey);
         if (cached !== undefined) return cached;
-        const pageIndex = await this.document.getPageIndex(
+        const pageIndex = await doc.getPageIndex(
           ref as Parameters<PDFDocumentProxy['getPageIndex']>[0],
         );
+        if (this.disposed || generation !== this.generation || this.document !== doc) {
+          return null;
+        }
         const pageNumber = pageIndex + 1;
         this.refPageCache.set(cacheKey, pageNumber);
         return pageNumber;
@@ -240,50 +351,70 @@ export class PdfService implements PageRenderExecutor {
 
   public async searchText(query: string, signal?: AbortSignal): Promise<PdfSearchMatch[]> {
     const trimmed = query.trim();
-    if (!trimmed || !this.document) return [];
+    const generation = this.generation;
+    const doc = this.document;
+    if (!trimmed || !doc || this.disposed) return [];
     const normalizedQuery = trimmed.toLowerCase();
     const results: PdfSearchMatch[] = [];
 
-    for (let p = 1; p <= this.document.numPages; p++) {
-      if (signal?.aborted || this.disposed) break;
-      const page = await this.getPageProxy(p);
-      const textContent = await page.getTextContent();
-      const fullText = textContent.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ');
-      const lower = fullText.toLowerCase();
+    for (let p = 1; p <= doc.numPages; p++) {
+      if (signal?.aborted || this.disposed || generation !== this.generation) break;
+      // Do not route search through the viewer's page map: search visits every
+      // page and would retain PDFPageProxy objects for the lifetime of the doc.
+      let page: PDFPageProxy | null = null;
+      try {
+        page = await doc.getPage(p);
+        if (signal?.aborted || this.disposed || generation !== this.generation) break;
+        const textContent = await page.getTextContent();
+        if (signal?.aborted || this.disposed || generation !== this.generation) break;
+        const fullText = textContent.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ');
+        const lower = fullText.toLowerCase();
 
-      let count = 0;
-      let firstIdx = -1;
-      let pos = 0;
-      while (true) {
-        const idx = lower.indexOf(normalizedQuery, pos);
-        if (idx === -1) break;
-        if (firstIdx === -1) firstIdx = idx;
-        count++;
-        pos = idx + normalizedQuery.length;
-      }
+        let count = 0;
+        let firstIdx = -1;
+        let pos = 0;
+        while (true) {
+          const idx = lower.indexOf(normalizedQuery, pos);
+          if (idx === -1) break;
+          if (firstIdx === -1) firstIdx = idx;
+          count++;
+          pos = idx + normalizedQuery.length;
+        }
 
-      if (count > 0 && firstIdx !== -1) {
-        const start = Math.max(0, firstIdx - 32);
-        const end = Math.min(fullText.length, firstIdx + trimmed.length + 48);
-        const prefix = start > 0 ? '…' : '';
-        const suffix = end < fullText.length ? '…' : '';
-        results.push({
-          pageNumber: p,
-          snippet: `${prefix}${fullText.slice(start, end).trim()}${suffix}`,
-          matchCount: count,
-        });
+        if (count > 0 && firstIdx !== -1) {
+          const start = Math.max(0, firstIdx - 32);
+          const end = Math.min(fullText.length, firstIdx + trimmed.length + 48);
+          const prefix = start > 0 ? '…' : '';
+          const suffix = end < fullText.length ? '…' : '';
+          results.push({
+            pageNumber: p,
+            snippet: `${prefix}${fullText.slice(start, end).trim()}${suffix}`,
+            matchCount: count,
+          });
+        }
+      } catch {
+        // A page that cannot be read must not abort the whole search.
+      } finally {
+        try {
+          page?.cleanup();
+        } catch {
+          // Ignore cleanup errors for pages already released
+        }
       }
     }
 
     return results;
   }
 
-  private async extractOutline(): Promise<OutlineNode[]> {
-    if (!this.document) return [];
+  private async extractOutline(
+    generation: number,
+    doc: PDFDocumentProxy,
+  ): Promise<OutlineNode[]> {
     try {
-      const raw = await this.document.getOutline();
+      const raw = await doc.getOutline();
+      if (this.disposed || generation !== this.generation) return [];
       if (!raw || raw.length === 0) return [];
 
       const convert = (items: typeof raw): OutlineNode[] =>
@@ -303,6 +434,7 @@ export class PdfService implements PageRenderExecutor {
   public async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.generation++;
     const loadingTask = this.loadingTask;
     const doc = this.document;
     this.loadingTask = null;

@@ -23,6 +23,12 @@ export interface RenderedPageResource {
   isThumbnail: boolean;
 }
 
+export interface PageRenderFailure {
+  pageNumber: number;
+  isThumbnail: boolean;
+  error: unknown;
+}
+
 export interface PageCacheOptions {
   /** Maximum GPU/bitmap memory budget in bytes (default: 96 MB) */
   maxBudgetBytes?: number;
@@ -36,6 +42,8 @@ export interface PageCacheOptions {
   onEvict?: (entry: RenderedPageResource) => void;
   /** Called whenever a page render finishes and is stored */
   onPageReady?: (entry: RenderedPageResource) => void;
+  /** Called when a visible (current spread) page cannot be rendered */
+  onPageError?: (failure: PageRenderFailure) => void;
 }
 
 export interface PageRenderExecutor {
@@ -136,6 +144,8 @@ export class PageCacheManager {
   private readonly queue = new Map<string, QueuedRenderJob>();
   private readonly active = new Map<string, ActiveRenderJob>();
   private readonly pinnedKeys = new Set<string>();
+  private readonly failedKeys = new Set<string>();
+  private readonly pageListeners = new Map<number, Set<() => void>>();
 
   private currentBytes = 0;
   private maxBudgetBytes: number;
@@ -148,6 +158,7 @@ export class PageCacheManager {
   private executor: PageRenderExecutor | null = null;
   private readonly onEvict?: (entry: RenderedPageResource) => void;
   private readonly onPageReady?: (entry: RenderedPageResource) => void;
+  private readonly onPageError?: (failure: PageRenderFailure) => void;
 
   constructor(options: PageCacheOptions = {}) {
     this.maxBudgetBytes = options.maxBudgetBytes ?? 96 * 1024 * 1024;
@@ -156,6 +167,7 @@ export class PageCacheManager {
     this.maxConcurrency = Math.max(1, options.maxConcurrency ?? 2);
     this.onEvict = options.onEvict;
     this.onPageReady = options.onPageReady;
+    this.onPageError = options.onPageError;
   }
 
   public setExecutor(executor: PageRenderExecutor | null): void {
@@ -163,6 +175,13 @@ export class PageCacheManager {
     if (executor && !this.disposed) {
       this.pumpQueue();
     }
+  }
+
+  public setMaxDpr(maxDpr: number): void {
+    const next = Number.isFinite(maxDpr) ? Math.max(1, maxDpr) : 2;
+    if (next === this.maxDpr) return;
+    this.maxDpr = next;
+    if (!this.disposed) this.pumpQueue();
   }
 
   public getBudgetStats(): {
@@ -193,6 +212,45 @@ export class PageCacheManager {
 
   public has(pageNumber: number, isThumbnail = false): boolean {
     return this.entries.has(makeCacheKey(pageNumber, isThumbnail));
+  }
+
+  /** Look up without refreshing LRU order. */
+  public peek(pageNumber: number, isThumbnail = false): RenderedPageResource | undefined {
+    return this.entries.get(makeCacheKey(pageNumber, isThumbnail));
+  }
+
+  /** Subscribe to cache changes for one page (used by individual thumbnails). */
+  public subscribePage(pageNumber: number, listener: () => void): () => void {
+    let listeners = this.pageListeners.get(pageNumber);
+    if (!listeners) {
+      listeners = new Set();
+      this.pageListeners.set(pageNumber, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.pageListeners.get(pageNumber);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.pageListeners.delete(pageNumber);
+    };
+  }
+
+  private notifyPage(pageNumber: number): void {
+    const listeners = this.pageListeners.get(pageNumber);
+    if (!listeners) return;
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener();
+      } catch {
+        // Listener failures must not break cache internals
+      }
+    }
+  }
+
+  /** Allow failed current-spread pages to be requested again. */
+  public retryFailedPages(): void {
+    if (this.failedKeys.size === 0) return;
+    this.failedKeys.clear();
   }
 
   /**
@@ -281,6 +339,7 @@ export class PageCacheManager {
           continue;
         }
       }
+      if (this.failedKeys.has(key)) continue;
 
       const existingQueued = this.queue.get(key);
       if (existingQueued) {
@@ -341,16 +400,11 @@ export class PageCacheManager {
         this.queue.delete(key);
       }
     }
-    for (const [, job] of this.active) {
-      if (job.isThumbnail && !job.cancelled) {
-        job.cancelled = true;
-        try {
-          job.task.cancel();
-        } catch {
-          // Ignore
-        }
-      }
+    for (const [key, job] of Array.from(this.active.entries())) {
+      if (!job.isThumbnail) continue;
+      this.cancelJob(key, job);
     }
+    this.pumpQueue();
   }
 
   public clearAll(): void {
@@ -367,12 +421,16 @@ export class PageCacheManager {
     }
     this.active.clear();
     this.pinnedKeys.clear();
+    this.failedKeys.clear();
 
     for (const entry of this.entries.values()) {
       this.releaseEntry(entry);
     }
     this.entries.clear();
     this.currentBytes = 0;
+    for (const pageNumber of this.pageListeners.keys()) {
+      this.notifyPage(pageNumber);
+    }
   }
 
   public dispose(): void {
@@ -465,18 +523,34 @@ export class PageCacheManager {
           byteSize: width * height * 4,
           isThumbnail: job.isThumbnail,
         };
-        this.insertEntry(job.key, entry);
-        this.onPageReady?.(entry);
+        if (this.insertEntry(job.key, entry)) {
+          this.notifyPage(job.pageNumber);
+          this.onPageReady?.(entry);
+        }
       })
       .catch((error: unknown) => {
         // Silently ignore intentional RenderTask cancellations
         if (
           activeJob.cancelled ||
+          this.disposed ||
           (error instanceof Error && error.name === 'RenderingCancelledException')
         ) {
           return;
         }
-        // Non-cancellation failures are non-fatal for prefetch
+        // Report failures for the visible spread; background prefetch and
+        // thumbnail failures remain non-fatal.
+        const visible =
+          !job.isThumbnail &&
+          (this.pinnedKeys.has(job.key) || job.priority === PRIORITY_CURRENT_SPREAD);
+        if (visible) {
+          this.failedKeys.add(job.key);
+          this.notifyPage(job.pageNumber);
+          this.onPageError?.({
+            pageNumber: job.pageNumber,
+            isThumbnail: false,
+            error,
+          });
+        }
       })
       .finally(() => {
         if (this.active.get(job.key) === activeJob) {
@@ -488,8 +562,24 @@ export class PageCacheManager {
       });
   }
 
-  private insertEntry(key: string, entry: RenderedPageResource): void {
+  private insertEntry(key: string, entry: RenderedPageResource): boolean {
     const existing = this.entries.get(key);
+    if (entry.isThumbnail) {
+      const bytesWithoutExisting = this.currentBytes - (existing?.byteSize ?? 0);
+      const newBytes = bytesWithoutExisting + entry.byteSize;
+      if (newBytes > this.maxBudgetBytes) {
+        // A thumbnail is never allowed to push a visible (pinned) page out.
+        let evictableBytes = 0;
+        for (const [otherKey, other] of this.entries) {
+          if (otherKey === key || this.pinnedKeys.has(otherKey)) continue;
+          evictableBytes += other.byteSize;
+        }
+        if (newBytes - evictableBytes > this.maxBudgetBytes) {
+          this.releaseEntry(entry);
+          return false;
+        }
+      }
+    }
     if (existing) {
       this.entries.delete(key);
       this.currentBytes -= existing.byteSize;
@@ -499,6 +589,17 @@ export class PageCacheManager {
     this.entries.set(key, entry);
     this.currentBytes += entry.byteSize;
     this.evictToBudget(key);
+    // Never let a non-pinned background render leave the cache over budget.
+    if (this.currentBytes > this.maxBudgetBytes && !this.pinnedKeys.has(key)) {
+      const inserted = this.entries.get(key);
+      if (inserted) {
+        this.entries.delete(key);
+        this.currentBytes -= inserted.byteSize;
+        this.releaseEntry(inserted);
+      }
+      return false;
+    }
+    return true;
   }
 
   private evictToBudget(justInsertedKey: string): void {
@@ -513,16 +614,8 @@ export class PageCacheManager {
       this.releaseEntry(entry);
     }
 
-    // Second pass: if still over budget (e.g. tiny budget), evict oldest pinned entries except justInsertedKey
-    if (this.currentBytes > this.maxBudgetBytes) {
-      for (const [key, entry] of this.entries) {
-        if (this.currentBytes <= this.maxBudgetBytes) break;
-        if (key === justInsertedKey) continue;
-        this.entries.delete(key);
-        this.currentBytes -= entry.byteSize;
-        this.releaseEntry(entry);
-      }
-    }
+    // Pinned (visible spread) entries are kept even if their combined size is
+    // over a very small budget; only background/thumbnail entries are evicted.
   }
 
   private releaseEntry(entry: RenderedPageResource): void {
@@ -534,6 +627,7 @@ export class PageCacheManager {
       } catch {
         // Ignore if already closed
       }
+      this.notifyPage(entry.pageNumber);
     }
   }
 }

@@ -267,3 +267,230 @@ it('fits both visible pages in a tight budget without prefetch evicting them', a
   expect(cache.getBudgetStats().usedBytes).toBeLessThanOrEqual(maxBudgetBytes);
   cache.dispose();
 });
+
+describe('PageCacheManager audit regressions', () => {
+  it('never lets a thumbnail evict two visible 512x512 pages at a 2 MiB budget', async () => {
+    const maxBudgetBytes = 2 * 1024 * 1024;
+    const onEvict = vi.fn();
+    const cache = new PageCacheManager({ maxBudgetBytes, onEvict, maxConcurrency: 2 });
+    const bitmaps: Array<ImageBitmap & { closed: boolean }> = [];
+    cache.setExecutor({
+      renderPage(_page, width, height) {
+        return {
+          task: { promise: Promise.resolve(), cancel: vi.fn() },
+          toBitmap: async () => {
+            const bitmap = createMockBitmap();
+            bitmaps.push(bitmap);
+            return { bitmap, width, height };
+          },
+        };
+      },
+    });
+    cache.updatePrefetchWindow({
+      activePage: 2, pageCount: 8, pageMode: 'double', direction: 'ltr',
+      pageCssWidth: 512, pageCssHeight: 512, deviceDpr: 1, zoom: 1,
+    });
+    await vi.waitFor(() => {
+      expect(cache.has(2)).toBe(true);
+      expect(cache.has(3)).toBe(true);
+      expect(cache.getBudgetStats().activeCount).toBe(0);
+    });
+    expect(cache.getBudgetStats().usedBytes).toBe(maxBudgetBytes);
+
+    cache.requestThumbnail(4, 130, 170);
+    await vi.waitFor(() => expect(cache.getBudgetStats().activeCount).toBe(0));
+    expect(cache.has(4, true)).toBe(false);
+    expect(cache.has(2)).toBe(true);
+    expect(cache.has(3)).toBe(true);
+    expect(cache.getBudgetStats().usedBytes).toBe(maxBudgetBytes);
+    expect(onEvict).toHaveBeenCalledTimes(1);
+    expect(onEvict.mock.calls[0]?.[0]).toMatchObject({
+      pageNumber: 4,
+      isThumbnail: true,
+    });
+    cache.dispose();
+  });
+
+  it('reports visible failures, ignores background failures, and retries failed pages', async () => {
+    const onPageError = vi.fn();
+    const onPageReady = vi.fn();
+    let pageOneFails = true;
+    const rendered: number[] = [];
+    const cache = new PageCacheManager({ maxConcurrency: 1, onPageError, onPageReady });
+    cache.setExecutor({
+      renderPage(page) {
+        rendered.push(page);
+        const promise = page === 1 && pageOneFails
+          ? Promise.reject(new Error('corrupt page'))
+          : Promise.resolve();
+        return {
+          task: { promise, cancel: vi.fn() },
+          toBitmap: async () => ({
+            bitmap: createMockBitmap(), width: 100, height: 100,
+          }),
+        };
+      },
+    });
+    const window = {
+      activePage: 1, pageCount: 3, pageMode: 'single', direction: 'ltr',
+      pageCssWidth: 100, pageCssHeight: 150, deviceDpr: 1,
+    } as const;
+    cache.updatePrefetchWindow(window);
+    await vi.waitFor(() => {
+      expect(onPageReady).toHaveBeenCalled();
+      expect(onPageReady.mock.calls.every((call) => call[0].pageNumber !== 1)).toBe(true);
+      expect(cache.getBudgetStats().activeCount).toBe(0);
+      expect(cache.getBudgetStats().queuedCount).toBe(0);
+    });
+    expect(onPageError).toHaveBeenCalledTimes(1);
+    expect(onPageError.mock.calls[0]?.[0]).toMatchObject({
+      pageNumber: 1,
+      isThumbnail: false,
+    });
+    expect(cache.has(1)).toBe(false);
+    await vi.waitFor(() => expect(cache.has(2)).toBe(true));
+    expect(rendered.filter((page) => page === 1)).toHaveLength(1);
+
+    // A second window update skips the recorded failure until retry is requested.
+    cache.updatePrefetchWindow(window);
+    expect(rendered.filter((page) => page === 1)).toHaveLength(1);
+
+    pageOneFails = false;
+    cache.retryFailedPages();
+    cache.updatePrefetchWindow(window);
+    await vi.waitFor(() => expect(cache.has(1)).toBe(true));
+    expect(rendered.filter((page) => page === 1)).toHaveLength(2);
+    expect(onPageError).toHaveBeenCalledTimes(1);
+    cache.dispose();
+  });
+
+  it('keeps cancellation silent instead of reporting a visible page failure', async () => {
+    const onPageError = vi.fn();
+    const deferred = createDeferred();
+    const cache = new PageCacheManager({ maxConcurrency: 1, onPageError });
+    cache.setExecutor({
+      renderPage(_page, width, height) {
+        return {
+          task: {
+            promise: deferred.promise,
+            cancel: () => {
+              const error = new Error('Rendering cancelled');
+              error.name = 'RenderingCancelledException';
+              deferred.reject(error);
+            },
+          },
+          toBitmap: async () => ({
+            bitmap: createMockBitmap(), width, height,
+          }),
+        };
+      },
+    });
+    cache.updatePrefetchWindow({
+      activePage: 1, pageCount: 8, pageMode: 'single', direction: 'ltr',
+      pageCssWidth: 100, pageCssHeight: 150, deviceDpr: 1,
+    });
+    cache.updatePrefetchWindow({
+      activePage: 8, pageCount: 8, pageMode: 'single', direction: 'ltr',
+      pageCssWidth: 100, pageCssHeight: 150, deviceDpr: 1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(onPageError).not.toHaveBeenCalled();
+    cache.dispose();
+  });
+
+  it('cancels queued and running thumbnail work when the panel closes', async () => {
+    const cancelSpy = vi.fn();
+    const toBitmap = vi.fn();
+    const cache = new PageCacheManager({ maxConcurrency: 1 });
+    const deferreds = new Map<number, ReturnType<typeof createDeferred>>();
+    cache.setExecutor({
+      renderPage(page) {
+        const deferred = createDeferred();
+        deferreds.set(page, deferred);
+        return {
+          task: {
+            promise: deferred.promise,
+            cancel: () => {
+              cancelSpy(page);
+              const error = new Error('Rendering cancelled');
+              error.name = 'RenderingCancelledException';
+              deferred.reject(error);
+            },
+          },
+          toBitmap,
+        };
+      },
+    });
+    cache.requestThumbnail(1, 130, 170);
+    cache.requestThumbnail(2, 130, 170);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    cache.cancelThumbnails();
+    expect(cancelSpy).toHaveBeenCalledWith(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(toBitmap).not.toHaveBeenCalled();
+    expect(cache.getBudgetStats()).toMatchObject({
+      activeCount: 0,
+      queuedCount: 0,
+      entryCount: 0,
+    });
+    expect(cache.has(1, true)).toBe(false);
+    expect(cache.has(2, true)).toBe(false);
+    cache.dispose();
+  });
+
+  it('closes a bitmap that resolves after dispose without publishing it', async () => {
+    const deferred = createDeferred();
+    let resolveBitmap!: (value: { bitmap: ImageBitmap; width: number; height: number }) => void;
+    const bitmap = createMockBitmap();
+    const onPageReady = vi.fn();
+    const cache = new PageCacheManager({ maxConcurrency: 1, onPageReady });
+    cache.setExecutor({
+      renderPage() {
+        return {
+          task: { promise: deferred.promise, cancel: vi.fn() },
+          toBitmap: () =>
+            new Promise((resolve) => {
+              resolveBitmap = resolve;
+            }),
+        };
+      },
+    });
+    cache.requestThumbnail(1, 130, 170);
+    deferred.resolve();
+    await vi.waitFor(() => expect(resolveBitmap).toBeTypeOf('function'));
+    cache.dispose();
+    resolveBitmap({ bitmap, width: 130, height: 170 });
+    await vi.waitFor(() => expect(bitmap.closed).toBe(true));
+    expect(onPageReady).not.toHaveBeenCalled();
+    expect(cache.has(1, true)).toBe(false);
+  });
+
+  it('re-renders visible pages at the new cap when maxDpr changes', async () => {
+    const sizes: number[][] = [];
+    const cache = new PageCacheManager({ maxDpr: 1 });
+    cache.setExecutor({
+      renderPage(page, width, height) {
+        sizes.push([page, width, height]);
+        return {
+          task: { promise: Promise.resolve(), cancel: vi.fn() },
+          toBitmap: async () => ({
+            bitmap: createMockBitmap(), width, height,
+          }),
+        };
+      },
+    });
+    const window = {
+      activePage: 1, pageCount: 1, pageMode: 'single', direction: 'ltr',
+      pageCssWidth: 200, pageCssHeight: 300, deviceDpr: 2, zoom: 1,
+    } as const;
+    cache.updatePrefetchWindow(window);
+    await vi.waitFor(() => expect(cache.get(1)).toMatchObject({ width: 200, height: 300 }));
+
+    cache.setMaxDpr(2);
+    cache.updatePrefetchWindow(window);
+    await vi.waitFor(() => expect(cache.get(1)).toMatchObject({ width: 400, height: 600 }));
+    expect(sizes).toEqual([[1, 200, 300], [1, 400, 600]]);
+    cache.dispose();
+  });
+});

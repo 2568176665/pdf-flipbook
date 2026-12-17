@@ -371,6 +371,7 @@ export class CssFlipEngine implements FlipEngine {
 
     this.pageCssWidth = Math.round(pageW);
     this.pageCssHeight = Math.round(pageH);
+    if (this.stageEl) this.stageEl.style.perspective = this.pageCssWidth * 18 + 'px';
 
     if (this.bookEl) {
       this.bookEl.style.width = `${this.pageCssWidth * 2}px`;

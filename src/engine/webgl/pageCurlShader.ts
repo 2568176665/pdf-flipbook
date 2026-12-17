@@ -52,36 +52,19 @@ vec3 deformPosition(vec3 p) {
   float baseTheta = clamp(uProgress, 0.0, 1.0) * PI;
   float midSin = sin(baseTheta);
 
-  float curlOffset = 0.0;
-  float waveLift = 0.0;
-
-  if (uIsHard < 0.5) {
-    // Soft paper curl: outer portion lags/leads smoothly and corners bend dynamically
-    float flexCurve = sin(t * PI * 0.88);
-    float cornerInfluence = uCornerBias * vNorm * (1.0 - t * 0.55) * 0.34;
-    float curlDir = -cos(baseTheta) * 0.88;
-    curlOffset = (curlDir * flexCurve * uCurlStrength * 0.6 + cornerInfluence) * midSin;
-
-    // Gentle parabolic arch lifting away from the resting stack during curl
-    waveLift = midSin * sin(t * PI) * (0.045 + uCurlStrength * 0.035) * uPageWidth;
-  }
-
-  float theta = clamp(baseTheta + curlOffset, 0.0, PI);
-
-  // Cylindrical rotation around the spine (x = 0, y axis)
-  float cosT = cos(theta);
-  float sinT = sin(theta);
-
-  // Preserve paper thickness along local normal (p.z) rotated with the sheet
-  float radial = p.x;
-  float rx = radial * cosT - p.z * sinT;
-  float rz = radial * sinT + p.z * cosT + waveLift;
+  // Integrate a circular arc along the sheet. The chord shortens as the page
+  // bends, so print does not stretch at the free edge.
+  float flex = uIsHard < 0.5 ? midSin * uCurlStrength : 0.0;
+  float bend = flex * (1.35 * cos(baseTheta) + 0.48 * uCornerBias * vNorm);
+  float halfArc = 0.5 * bend * t;
+  float chord = p.x * (abs(halfArc) < 0.0001 ? 1.0 : sin(halfArc) / halfArc);
+  float angle = baseTheta - 0.62 * bend + halfArc;
+  float tangent = angle + halfArc;
+  float rx = chord * cos(angle) - p.z * sin(tangent);
+  float rz = chord * sin(angle) + p.z * cos(tangent);
   rz += uGutterStrength * (1.0 - midSin) * (0.015 * (1.0 - t) - 0.012 * t);
 
-  // Subtle vertical foreshortening when curled strongly
-  float ry = p.y;
-
-  return vec3(rx, ry, rz);
+  return vec3(rx, p.y, rz);
 }
 
 void main() {
@@ -124,6 +107,11 @@ void main() {
   vWorldPos = worldPos.xyz;
   vWorldNormal = normalize(mat3(modelMatrix) * localN);
 
+  // Keep the raised edge inside the fit-to-page margin without flattening
+  // the surface normals used for lighting or changing resting pages.
+  float lift = max(0.0, worldPos.z - 0.02);
+  float limit = 0.055 * cameraPosition.z;
+  worldPos.z -= lift * lift / (limit + lift);
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
 `;
@@ -161,6 +149,7 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
+  if (uOpacity <= 0.0) discard;
   vec3 N = normalize(vWorldNormal);
   vec3 L = normalize(uLightDir);
   vec3 V = normalize(cameraPosition - vWorldPos);

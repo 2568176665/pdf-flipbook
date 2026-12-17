@@ -1,10 +1,5 @@
 import type { EngineKind } from '../types/flipbook';
 
-export interface DeviceCapabilities {
-  webgl2: boolean;
-  lowEndDevice: boolean;
-}
-
 export function detectWebGL2Support(): boolean {
   if (typeof document === 'undefined') return false;
   try {

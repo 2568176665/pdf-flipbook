@@ -246,3 +246,24 @@ it('upgrades only visible pages on zoom and replaces stale in-flight sizes', asy
   await vi.waitFor(() => expect(cache.has(1)).toBe(true));
   cache.dispose();
 });
+
+it('fits both visible pages in a tight budget without prefetch evicting them', async () => {
+  const maxBudgetBytes = 2 * 1024 * 1024;
+  const cache = new PageCacheManager({ maxBudgetBytes });
+  cache.setExecutor({
+    renderPage(_page, width, height) {
+      return {
+        task: { promise: Promise.resolve(), cancel: vi.fn() },
+        toBitmap: async () => ({ bitmap: createMockBitmap(), width, height }),
+      };
+    },
+  });
+  cache.updatePrefetchWindow({
+    activePage: 2, pageCount: 8, pageMode: 'double', direction: 'ltr',
+    pageCssWidth: 480, pageCssHeight: 660, deviceDpr: 2, zoom: 2,
+  });
+  await vi.waitFor(() => expect(cache.getBudgetStats().activeCount).toBe(0));
+  expect(cache.has(2) && cache.has(3)).toBe(true);
+  expect(cache.getBudgetStats().usedBytes).toBeLessThanOrEqual(maxBudgetBytes);
+  cache.dispose();
+});

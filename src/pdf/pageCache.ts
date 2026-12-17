@@ -240,16 +240,26 @@ export class PageCacheManager {
       this.maxTextureSize,
     );
     const base = dimensions(1);
-    const visible = zoom === 1 ? base : dimensions(zoom);
+    const requested = zoom === 1 ? base : dimensions(zoom);
+    const pageBudget = this.maxBudgetBytes / Math.max(1, currentSpreadPages.size);
+    const scale = Math.min(1, Math.sqrt(pageBudget / requested.byteSize));
+    const visible = {
+      width: Math.max(1, Math.floor(requested.width * scale)),
+      height: Math.max(1, Math.floor(requested.height * scale)),
+    };
+    const visibleBytes = visible.width * visible.height * 4 * currentSpreadPages.size;
 
     for (const item of plan) {
-      const dims = currentSpreadPages.has(item.pageNumber) ? visible : base;
+      const current = currentSpreadPages.has(item.pageNumber);
+      if (!current && visibleBytes + base.byteSize > this.maxBudgetBytes) continue;
+      const dims = current ? visible : base;
       const key = makeCacheKey(item.pageNumber, false);
       desiredKeys.add(key);
 
       const activeJob = this.active.get(key);
       if (activeJob) {
-        if (Math.abs(activeJob.targetWidth - dims.width) <= 48 &&
+        if ((!current || activeJob.targetWidth * activeJob.targetHeight * 4 <= pageBudget) &&
+            Math.abs(activeJob.targetWidth - dims.width) <= 48 &&
             Math.abs(activeJob.targetHeight - dims.height) <= 48) {
           activeJob.priority = item.priority;
           continue;
@@ -260,6 +270,7 @@ export class PageCacheManager {
       const cached = this.entries.get(key);
       if (cached) {
         const needsResize =
+          (current && cached.byteSize > pageBudget) ||
           Math.abs(cached.width - dims.width) > 48 ||
           Math.abs(cached.height - dims.height) > 48;
         if (!needsResize) {

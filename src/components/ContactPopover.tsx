@@ -42,7 +42,7 @@ export function ContactPopover() {
   const containerRef = useRef<HTMLElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
-  const openedByHoverAtRef = useRef(0);
+  const openedByHoverAtRef = useRef(-Infinity);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -133,6 +133,7 @@ export function ContactPopover() {
           // Prevent click from immediately closing a popover just opened on pointerenter
           if (performance.now() - openedByHoverAtRef.current < 350) {
             e.preventDefault();
+            openedByHoverAtRef.current = -Infinity;
           }
         }}
       >
@@ -142,7 +143,7 @@ export function ContactPopover() {
       <div ref={popupRef} id={popupId} className="fb-contact-popup" popover="auto">
         <ul className="contact-list">
           {CONTACT_LINKS.map((item) => (
-            <li key={item.href} className="tooltip-container">
+            <li key={item.href}>
               <a
                 id={item.id}
                 href={item.href}
@@ -150,16 +151,8 @@ export function ContactPopover() {
                 rel="noopener noreferrer"
                 aria-label={item.label}
               >
-                <img
-                  src={item.icon}
-                  alt=""
-                  className="contact-icon"
-                  width={40}
-                  height={40}
-                />
-                <span className="tooltip" aria-hidden="true">
-                  {item.label}
-                </span>
+                <img src={item.icon} alt="" width={24} height={24} />
+                <span>{item.label}</span>
               </a>
             </li>
           ))}

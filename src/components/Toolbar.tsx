@@ -43,7 +43,7 @@ interface ToolbarProps {
   searchPopoverId: string;
   onPrev: () => void;
   onNext: () => void;
-  onGotoPage: (page: number) => void;
+  onGotoPage: (page: number, immediate?: boolean) => void;
   onToggleAutoPlay: () => void;
   onToggleSidebar: (panel: Exclude<ActiveSidebar, 'none'>) => void;
   onZoomToggle: () => void;
@@ -96,8 +96,7 @@ export function Toolbar({
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [draftPage, setDraftPage] = useState(String(currentPage));
-  const scrubbing = useRef(false);
-  const [preview, setPreview] = useState<number | null>(null);
+  const progress = (currentPage - 1) / Math.max(1, totalPages - 1);
   const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
@@ -190,7 +189,7 @@ export function Toolbar({
           onBlur={commitPage}
         />
         <label className="fb-page-label" htmlFor={pageInputId}>
-          <strong>{preview ?? currentPage}</strong> / {totalPages || 0}
+          <strong>{currentPage}</strong> / {totalPages || 0}
         </label>
       </form>
 
@@ -205,35 +204,26 @@ export function Toolbar({
         <ChevronRightIcon />
       </button>
 
-      <input
-        className="fb-scrubber"
-        style={{ backgroundSize: (100 * ((preview ?? currentPage) - 1) / Math.max(1, totalPages - 1)) + '% 3px' }}
-        type="range"
-        aria-label="Browse pages"
-        dir={direction}
-        min={1}
-        max={Math.max(1, totalPages)}
-        disabled={totalPages < 2}
-        value={preview ?? currentPage}
-        onPointerDown={(e) => {
-          scrubbing.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onChange={(e) => {
-          const page = e.currentTarget.valueAsNumber;
-          if (scrubbing.current) setPreview(page);
-          else onGotoPage(page);
-        }}
-        onPointerUp={(e) => {
-          scrubbing.current = false;
-          onGotoPage(e.currentTarget.valueAsNumber);
-          setPreview(null);
-        }}
-        onLostPointerCapture={() => {
-          scrubbing.current = false;
-          setPreview(null);
-        }}
-      />
+      <div className="fb-scrub-control" dir={direction}>
+        <input
+          className="fb-scrubber"
+          style={{ backgroundSize: (progress * 100) + '% 3px' }}
+          type="range"
+          aria-label="Browse pages"
+          dir={direction}
+          min={1}
+          max={Math.max(1, totalPages)}
+          disabled={totalPages < 2}
+          value={currentPage}
+          onChange={(e) => onGotoPage(e.currentTarget.valueAsNumber, true)}
+        />
+        <output
+          aria-hidden="true"
+          style={{ left: ((isRtl ? 1 - progress : progress) * 100) + '%' }}
+        >
+          {currentPage} / {totalPages}
+        </output>
+      </div>
 
       {showAutoPlay && (
         <button

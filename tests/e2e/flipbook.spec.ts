@@ -177,6 +177,12 @@ test.describe('TextLayer, native dialog, and contact popover', () => {
     await page.getByRole('button', { name: 'Contact Us' }).click();
     const contactPopup = page.locator('.fb-contact-popup:popover-open');
     await expect(contactPopup).toBeVisible();
+    await expect(contactPopup.getByRole('link')).toHaveCount(5);
+    await expect(contactPopup.getByText('Official website')).toBeVisible();
+    await page.getByRole('button', { name: 'Contact Us' }).click();
+    await expect(contactPopup).toBeHidden();
+    await page.getByRole('button', { name: 'Contact Us' }).click();
+    await expect(contactPopup).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(contactPopup).toBeHidden();
 
@@ -233,7 +239,7 @@ for (const engine of ['css', 'webgl']) {
   });
 }
 
-test('reading controls: preview a page before committing and reset zoom', async ({ page }) => {
+test('reading controls: jump while scrubbing and reset zoom', async ({ page }) => {
   await setupFixturePdfRoute(page);
   await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&duration=180');
   await waitForViewerReady(page);
@@ -243,11 +249,18 @@ test('reading controls: preview a page before committing and reset zoom', async 
   if (!box) throw new Error('Missing page slider');
   await page.mouse.move(box.x + 6, box.y + box.height / 2);
   await page.mouse.down();
+  const indicator = page.locator('.fb-scrub-control output');
+  await expect(indicator).toBeVisible();
+  await expect(indicator).toHaveText('1 / 8');
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+  await expect(root).toHaveAttribute('data-page', '5');
+  await expect(page.locator('.fb-pdf-page-overlay[data-page-number="5"]')).toBeVisible();
   await page.mouse.move(box.x + box.width - 6, box.y + box.height / 2, { steps: 7 });
   await expect(page.locator('.fb-page-label strong')).toHaveText('8');
-  await expect(root).toHaveAttribute('data-page', '1');
-  await page.mouse.up();
+  await expect(indicator).toHaveText('8 / 8');
   await expect(root).toHaveAttribute('data-page', '8');
+  await page.mouse.up();
+  await expect(indicator).toBeHidden();
   await slider.press('ArrowLeft');
   await expect(root).toHaveAttribute('data-page', '7');
   const input = page.getByLabel('Go to page');
@@ -281,3 +294,27 @@ test('reading controls: small screen page and controls stay separate', async ({ 
   await expect(page.getByRole('menuitem', { name: 'Share' })).toBeVisible();
   await page.close();
 });
+
+for (const engine of ['webgl', 'css']) {
+  test(`wheel anchor: ${engine} retains the point under the cursor`, async ({ page }) => {
+    await setupFixturePdfRoute(page);
+    await page.goto(`/?pdf=/test-fixture.pdf&engine=${engine}&page=3`);
+    await waitForViewerReady(page);
+    const sheet = page.locator('.fb-pdf-page-overlay[data-page-number="3"]');
+    const point = async () => {
+      const box = await sheet.boundingBox();
+      if (!box) throw new Error('Missing PDF layer');
+      return { x: box.x + box.width * 0.65, y: box.y + box.height * 0.25 };
+    };
+    const anchor = await point();
+    await page.mouse.move(anchor.x, anchor.y);
+    for (const [delta, level] of [[-100, 125], [-100, 156], [100, 125], [100, 100]] as const) {
+      await page.mouse.wheel(0, delta);
+      await expect(page.locator('.fb-zoom-level')).toHaveText(level + '%');
+      await expect(sheet).toBeVisible();
+      const actual = await point();
+      expect(Math.abs(actual.x - anchor.x)).toBeLessThan(1);
+      expect(Math.abs(actual.y - anchor.y)).toBeLessThan(1);
+    }
+  });
+}

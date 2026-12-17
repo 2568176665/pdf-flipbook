@@ -230,6 +230,7 @@
     z-index: 2;
   }
 
+  .fb-zooming .fb-pdf-overlays,
   .fb-pdf-overlays.fb-animating {
     display: none;
   }
@@ -262,6 +263,11 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
+  }
+
+  .fb-root:not(.fb-zoomed) .fb-stage-viewport:has(.fb-css-stage),
+  .fb-root:not(.fb-zoomed) .fb-css-stage {
+    overflow: visible;
   }
 
   .fb-css-book {
@@ -431,9 +437,42 @@
     transition: background-color 0.15s ease, opacity 0.15s ease;
   }
 
-  .fb-scrubber {
+  .fb-scrub-control {
+    position: relative;
     width: clamp(76px, 13cqw, 200px);
     margin: 0 12px;
+  }
+
+  .fb-scrub-control output {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 10px);
+    transform: translateX(-50%);
+    padding: 5px 10px;
+    white-space: nowrap;
+    direction: ltr;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    border-radius: 6px;
+    color: var(--fb-fg);
+    background: var(--fb-surface);
+    box-shadow: 0 2px 8px var(--fb-toolbar-shadow);
+    pointer-events: none;
+  }
+
+  .fb-controls-top .fb-scrub-control output {
+    top: calc(100% + 10px);
+    bottom: auto;
+  }
+
+  .fb-scrubber:is(:active, :focus-visible) + output {
+    display: block;
+  }
+
+  .fb-scrubber {
+    display: block;
+    width: 100%;
+    margin: 0;
     height: var(--fb-toolbar-height);
     appearance: none;
     border: 0;
@@ -753,7 +792,7 @@
     }
   }
   @container flipbook (max-width: 940px) {
-    .fb-scrubber {
+    .fb-scrub-control {
       display: none;
     }
 
@@ -1070,8 +1109,6 @@
     --offset-x: 20px;
     --offset-bottom: calc(14px + env(safe-area-inset-bottom));
     --logo-size: 44px;
-    --popup-width: 80px;
-    --popup-gap: 0px;
     position: absolute;
     bottom: var(--offset-bottom);
     right: var(--offset-x);
@@ -1079,14 +1116,12 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   @container flipbook (max-width: 720px) {
     #floating-logo {
       --offset-x: max(8px, 50cqw - 179px);
       --offset-bottom: calc(16px + env(safe-area-inset-bottom));
-      --popup-width: 60px;
     }
 
     .fb-root:has(#floating-logo) .fb-toolbar {
@@ -1128,127 +1163,63 @@
     height: auto;
     border-radius: 50%;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-      box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  #floating-logo:hover {
-    transform: translateY(-5px);
-  }
-
-  #floating-logo img:hover {
-    transform: scale(1.1);
-    box-shadow: 0 12px 20px rgba(0, 0, 0, 0.2);
   }
 
   .fb-contact-popup {
     position: fixed;
-    inset: auto;
-    right: max(4px, calc(var(--offset-x) + var(--logo-size) / 2 - var(--popup-width) / 2));
-    bottom: calc(var(--offset-bottom) + var(--logo-size) + var(--popup-gap) + 5px);
-    z-index: 1000;
-    box-sizing: border-box;
-    width: var(--popup-width);
+    inset: auto var(--offset-x) calc(var(--offset-bottom) + var(--logo-size) + 10px) auto;
     margin: 0;
-    padding: 10px;
-    display: none;
-    flex-direction: column;
-    align-items: center;
+    padding: 6px;
+    width: 184px;
     overflow: visible;
-    background: rgba(255, 255, 255, 0.95);
-    border: none;
-    border-radius: 10vh;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
-    backdrop-filter: blur(8px);
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
-    transition: opacity 0.25s ease, transform 0.25s ease,
-      overlay 0.25s ease allow-discrete, display 0.25s ease allow-discrete;
+    background: var(--fb-surface);
+    color: var(--fb-fg);
+    border: 1px solid var(--fb-border);
+    border-radius: 14px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(12px);
   }
 
+  /* Bridge just the gap above the trigger, without intercepting its clicks. */
   .fb-contact-popup::after {
     content: '';
     position: absolute;
     top: 100%;
-    left: 0;
     right: 0;
-    height: 30px;
-  }
-
-  .fb-contact-popup:where(:popover-open, .\:popover-open) {
-    display: flex;
-    opacity: 1;
-    transform: translateY(0) scale(1);
-
-    @starting-style {
-      opacity: 0;
-      transform: translateY(10px) scale(0.95);
-    }
+    left: 0;
+    height: 11px;
   }
 
   .contact-list {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
+    max-height: calc(100dvh - var(--offset-bottom) - var(--logo-size) - 36px);
+    overflow-y: auto;
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  .tooltip-container {
-    position: relative;
+  .contact-list a {
     display: flex;
-    justify-content: center;
-  }
-
-  .contact-icon {
-    box-sizing: content-box;
-    width: 40px;
-    height: 40px;
-    padding: 5px;
-    border-radius: 10vh;
-    background: rgba(255, 255, 255, 0.85);
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-      box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .contact-icon:hover {
-    transform: scale(1.05) translateX(-3px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    background: #fff;
-  }
-
-  .fb-contact-popup .tooltip {
-    display: none;
-    position: absolute;
-    right: 100%;
-    top: 50%;
-    transform: translateY(-50%) translateX(-8px);
-    background-color: #2d3748;
-    color: #fff;
-    padding: 8px 14px;
-    margin-right: 12px;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 6px 10px;
     border-radius: 8px;
     font-size: 14px;
     font-weight: 500;
-    white-space: nowrap;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    text-decoration: none;
+    color: inherit;
   }
 
-  .fb-contact-popup a:hover .tooltip,
-  .fb-contact-popup a:focus-visible .tooltip {
-    display: block;
+  .contact-list a:is(:hover, :focus-visible) {
+    background: var(--fb-surface-hover);
+    outline-offset: -2px;
   }
 
   @media (prefers-reduced-motion: reduce) {
     dialog.fb-dialog,
     dialog.fb-dialog::backdrop,
     .fb-popover-menu[popover],
-    #floating-logo,
-    #floating-logo .logo,
-    .fb-contact-popup,
-    .contact-icon,
     .fb-sidemenu {
       transition-duration: 0.05s;
     }

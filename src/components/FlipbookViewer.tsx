@@ -191,7 +191,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         const stageH = stageEl?.clientHeight || 600;
         const spreadCols = state.pageMode === 'single' ? 1 : 2;
         const ratio = pageAspectRef.current;
-        const width = Math.min(stageW / spreadCols, stageH * ratio) * 0.9 * state.zoom;
+        const width = Math.min(stageW / spreadCols, stageH * ratio) * 0.93;
         const pageCssWidth = Math.max(1, width);
         const pageCssHeight = pageCssWidth / ratio;
 
@@ -202,6 +202,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
           direction: state.direction,
           pageCssWidth,
           pageCssHeight,
+          zoom: state.zoom,
           deviceDpr: Math.max(1.5, window.devicePixelRatio || 1),
         });
       },
@@ -242,6 +243,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       if (!host) return;
 
       let disposed = false;
+      let zoomTimer: number | undefined;
       // React StrictMode runs mount → cleanup → mount in development. The
       // ref-held cache/service instances may have been disposed by the first
       // cleanup; revive them so rendering and prefetching become functional
@@ -252,15 +254,12 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         onPageChange: (page) => {
           if (disposed) return;
           store.getState().setCurrentPage(page);
-          schedulePrefetch(page);
           latestPropsRef.current.onPageChange?.(page, store.getState().totalPages);
         },
-        onFlipStart: (_from, to) => {
+        onFlipStart: () => {
           if (disposed) return;
           setIsAnimating(true);
           playTurnSound();
-          // Continue prefetching proactively during flip animation
-          schedulePrefetch(to);
         },
         onFlipEnd: () => {
           if (disposed) return;
@@ -272,14 +271,22 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
         onZoomChange: (z, minZ, maxZ) => {
           if (disposed) return;
           store.getState().setZoomState(z, minZ, maxZ);
-          schedulePrefetch(store.getState().currentPage);
+          // Reuse the current textures during a wheel burst. Rebuild PDF layers once at rest.
+          host.classList.add('fb-zooming');
+          window.clearTimeout(zoomTimer);
+          zoomTimer = window.setTimeout(() => {
+            zoomTimer = undefined;
+            host.classList.remove('fb-zooming');
+            setSpreadLayouts(engine.getSpreadLayouts());
+            schedulePrefetch(store.getState().currentPage);
+          }, 160);
         },
         onRequestPages: () => {
           if (disposed) return;
           schedulePrefetch(store.getState().currentPage);
         },
         onSpreadLayoutChange: (layouts) => {
-          if (disposed) return;
+          if (disposed || zoomTimer !== undefined) return;
           setSpreadLayouts(layouts);
         },
       });
@@ -365,6 +372,8 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
       return () => {
         disposed = true;
+        window.clearTimeout(zoomTimer);
+        host.classList.remove('fb-zooming');
         resizeObserver.disconnect();
         pageCache.dispose();
         engine.dispose();
@@ -428,8 +437,8 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       return () => document.removeEventListener('fullscreenchange', onFsChange);
     }, [store]);
 
-    const handleGotoPage = useCallback((page: number) => {
-      engineRef.current?.gotoPage(page);
+    const handleGotoPage = useCallback((page: number, immediate = false) => {
+      engineRef.current?.gotoPage(page, immediate);
     }, []);
 
     const handlePrev = useCallback(() => {

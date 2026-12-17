@@ -1,6 +1,17 @@
 import * as THREE from 'three';
 import { bindPageGestures } from '../pageGestures';
-import { advancePage, pageExtents, setTurnTarget } from '../stepTurn';
+import {
+  advancePage,
+  fitPageContentRect,
+  getAdjacentPage,
+  getRestingProgressForSheet,
+  getSheetFacePages,
+  getSheetWindow,
+  getTotalSheets,
+  isInsideSheetPool,
+  pageExtents,
+  setTurnTarget,
+} from '../stepTurn';
 import { RafLoop } from '../rafLoop';
 import {
   clamp,
@@ -12,6 +23,7 @@ import {
   type BookDocumentInfo,
   type FlipEngine,
   type FlipEngineCallbacks,
+  type FlipGestureOptions,
   type PageTextureData,
   type SpreadSlotLayout,
 } from '../types';
@@ -48,6 +60,7 @@ export class WebGLFlipEngine implements FlipEngine {
   private readonly rafLoop: RafLoop;
 
   private renderer: THREE.WebGLRenderer | null = null;
+  private canvasEl: HTMLCanvasElement | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private bookGroup: THREE.Group | null = null;
@@ -60,6 +73,7 @@ export class WebGLFlipEngine implements FlipEngine {
   private sheets: SheetSlot[] = [];
 
   private readonly textureMap = new Map<number, THREE.Texture>();
+  private readonly pageAspects = new Map<number, number>();
 
   private docInfo: BookDocumentInfo = {
     pageCount: 0,
@@ -80,6 +94,8 @@ export class WebGLFlipEngine implements FlipEngine {
   private zoom = 1;
   private readonly minZoom = 1;
   private readonly maxZoom = 3.2;
+  private zoomRatio = 1.25;
+  private scrollWheelEnabled = true;
   private panX = 0;
   private panY = 0;
   private targetPanX = 0;
@@ -112,6 +128,7 @@ export class WebGLFlipEngine implements FlipEngine {
     this.viewportHeight = height;
 
     const canvas = document.createElement('canvas');
+    this.canvasEl = canvas;
     canvas.className = 'fb-canvas fb-webgl-canvas';
     canvas.style.display = 'block';
     canvas.style.width = '100%';
@@ -180,10 +197,21 @@ export class WebGLFlipEngine implements FlipEngine {
 
   public setDocumentInfo(info: BookDocumentInfo): void {
     this.docInfo = info;
+    this.pageAspects.clear();
     this.pageHeight = BASE_PAGE_HEIGHT;
     this.pageWidth = BASE_PAGE_HEIGHT * clamp(info.pageAspectRatio || 0.707, 0.4, 1.8);
     this.rebuildGeometryForAspect();
-    this.currentSpreadIndex = pageToSpreadIndex(this.currentPage, this.pageMode);
+    if (info.pageCount > 0) {
+      this.currentPage = clamp(Math.round(this.currentPage), 1, info.pageCount);
+      this.currentSpreadIndex = clamp(
+        pageToSpreadIndex(this.currentPage, this.pageMode),
+        0,
+        getMaxSpreadIndex(info.pageCount, this.pageMode),
+      );
+    } else {
+      this.currentPage = 1;
+      this.currentSpreadIndex = 0;
+    }
     this.syncBookLayout(true);
     this.fitCamera();
     this.rafLoop.requestFrame();
@@ -223,18 +251,26 @@ export class WebGLFlipEngine implements FlipEngine {
 
   public next(): void {
     if (this.docInfo.pageCount <= 0) return;
-    const step = this.pageMode === 'single' ? 1 : 2;
-    const delta = this.direction === 'rtl' ? -step : step;
-    const target = clamp(this.currentPage + delta, 1, this.docInfo.pageCount);
-    this.gotoPage(target);
+    const target = getAdjacentPage(
+      this.currentPage,
+      this.docInfo.pageCount,
+      this.pageMode,
+      this.direction,
+      true,
+    );
+    if (target !== this.currentPage) this.gotoPage(target);
   }
 
   public prev(): void {
     if (this.docInfo.pageCount <= 0) return;
-    const step = this.pageMode === 'single' ? 1 : 2;
-    const delta = this.direction === 'rtl' ? step : -step;
-    const target = clamp(this.currentPage + delta, 1, this.docInfo.pageCount);
-    this.gotoPage(target);
+    const target = getAdjacentPage(
+      this.currentPage,
+      this.docInfo.pageCount,
+      this.pageMode,
+      this.direction,
+      false,
+    );
+    if (target !== this.currentPage) this.gotoPage(target);
   }
 
   public setPageMode(mode: PageMode): void {
@@ -272,6 +308,15 @@ export class WebGLFlipEngine implements FlipEngine {
     this.rafLoop.requestFrame();
   }
 
+  public setGestureOptions(options: Partial<FlipGestureOptions>): void {
+    if (typeof options.scrollWheel === 'boolean') {
+      this.scrollWheelEnabled = options.scrollWheel;
+    }
+    if (typeof options.zoomRatio === 'number' && Number.isFinite(options.zoomRatio)) {
+      this.zoomRatio = clamp(options.zoomRatio, 1.01, 4);
+    }
+  }
+
   public setZoom(zoom: number, x = 0, y = 0): void {
     const nextZoom = clamp(zoom, this.minZoom, this.maxZoom);
     if (Math.abs(nextZoom - this.zoom) < 0.001) return;
@@ -287,7 +332,7 @@ export class WebGLFlipEngine implements FlipEngine {
   }
 
   public zoomBy(delta: number): void {
-    const step = delta > 0 ? 1.25 : 1 / 1.25;
+    const step = delta > 0 ? this.zoomRatio : 1 / this.zoomRatio;
     this.setZoom(this.zoom * step);
   }
 
@@ -321,16 +366,33 @@ export class WebGLFlipEngine implements FlipEngine {
     texture.needsUpdate = true;
 
     this.textureMap.set(pageNumber, texture);
+    const aspect =
+      data.aspectRatio ||
+      (data.height > 0 ? data.width / data.height : this.docInfo.pageAspectRatio);
+    let aspectChanged = false;
+    if (aspect > 0 && Number.isFinite(aspect)) {
+      const previous = this.pageAspects.get(pageNumber);
+      if (previous === undefined || Math.abs(previous - aspect) > 1e-6) {
+        this.pageAspects.set(pageNumber, aspect);
+        aspectChanged = true;
+      }
+    }
     this.assignTexturesToSheets();
+    if (aspectChanged) this.emitSpreadLayouts();
     this.rafLoop.requestFrame();
   }
 
   public clearPageTexture(pageNumber: number): void {
+    if (this.disposed) return;
     const tex = this.textureMap.get(pageNumber);
     if (tex) {
       tex.dispose();
       this.textureMap.delete(pageNumber);
+    }
+    const hadAspect = this.pageAspects.delete(pageNumber);
+    if (tex || hadAspect) {
       this.assignTexturesToSheets();
+      this.emitSpreadLayouts();
       this.rafLoop.requestFrame();
     }
   }
@@ -374,6 +436,8 @@ export class WebGLFlipEngine implements FlipEngine {
       const y = Math.min(topLeft.y, bottomRight.y);
       const w = Math.abs(bottomRight.x - topLeft.x);
       const h = Math.abs(bottomRight.y - topLeft.y);
+      const aspect = this.pageAspects.get(pageNumber) ?? this.docInfo.pageAspectRatio;
+      const content = fitPageContentRect(w, h, aspect);
 
       layouts.push({
         pageNumber,
@@ -382,6 +446,10 @@ export class WebGLFlipEngine implements FlipEngine {
         y,
         width: w,
         height: h,
+        contentX: x + content.x,
+        contentY: y + content.y,
+        contentWidth: content.width,
+        contentHeight: content.height,
       });
     }
 
@@ -394,10 +462,12 @@ export class WebGLFlipEngine implements FlipEngine {
     this.rafLoop.dispose();
 
     const canvas = this.renderer?.domElement;
-    if (canvas) {
+    const mountedCanvas = canvas ?? this.canvasEl;
+    if (mountedCanvas) {
       this.unbindGestures?.();
-      canvas.remove();
+      mountedCanvas.remove();
     }
+    this.canvasEl = null;
 
     for (const tex of this.textureMap.values()) {
       tex.dispose();
@@ -440,11 +510,7 @@ export class WebGLFlipEngine implements FlipEngine {
     this.sheetGeometry = this.createSheetGeometry(this.pageWidth, this.pageHeight);
 
     for (let i = 0; i < SHEET_POOL_SIZE; i++) {
-      const { material, uniforms } = createPageCurlMaterial(
-        this.pageWidth,
-        this.pageHeight,
-        SHEET_THICKNESS,
-      );
+      const { material, uniforms } = createPageCurlMaterial(this.pageWidth, this.pageHeight);
       const mesh = new THREE.Mesh(this.sheetGeometry, material);
       mesh.visible = false;
       mesh.frustumCulled = false;
@@ -492,37 +558,12 @@ export class WebGLFlipEngine implements FlipEngine {
     this.sheetGeometry = newGeo;
   }
 
-  private getTotalSheets(): number {
-    if (this.docInfo.pageCount <= 0) return 0;
-    if (this.pageMode === 'single') return this.docInfo.pageCount;
-    return Math.ceil(this.docInfo.pageCount / 2);
-  }
-
-  /**
-   * Where a physical sheet rests for a given spread: progress 0 = right stack
-   * (front page showing), progress 1 = left stack (back page showing).
-   */
-  private restingTargetForSheet(
-    sheetNumber: number,
-    activeSpread: number,
-    isRtl: boolean,
-  ): number {
-    const restsOnLeft =
-      this.pageMode === 'single'
-        ? sheetNumber < activeSpread
-        : isRtl
-          ? sheetNumber >= activeSpread
-          : sheetNumber < activeSpread;
-    return restsOnLeft ? 1.0 : 0.0;
-  }
-
   private syncBookLayout(immediate: boolean, prevSpreadIndex?: number): void {
-    const totalSheets = this.getTotalSheets();
+    const totalSheets = getTotalSheets(this.docInfo.pageCount, this.pageMode);
     if (totalSheets === 0) return;
 
     const maxSpread = getMaxSpreadIndex(this.docInfo.pageCount, this.pageMode);
     const activeSpread = clamp(this.currentSpreadIndex, 0, maxSpread);
-    const isRtl = this.direction === 'rtl';
 
     const prevSpread = prevSpreadIndex ?? activeSpread;
     const spreadDelta = activeSpread - prevSpread;
@@ -531,14 +572,7 @@ export class WebGLFlipEngine implements FlipEngine {
 
     // Desired physical sheets around the active spread. The turning sheet of a
     // one-spread step always lives inside both the previous and the next window.
-    const halfPool = Math.floor(SHEET_POOL_SIZE / 2);
-    const desired: number[] = [];
-    for (let offset = -halfPool; offset <= SHEET_POOL_SIZE - halfPool - 1; offset++) {
-      const sheetNumber = activeSpread + offset;
-      if (sheetNumber >= 0 && sheetNumber < totalSheets) {
-        desired.push(sheetNumber);
-      }
-    }
+    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_POOL_SIZE);
 
     // Keep existing slots bound to their physical sheet so an in-flight turn
     // continues from its current progress instead of snapping/restarting.
@@ -570,26 +604,30 @@ export class WebGLFlipEngine implements FlipEngine {
       }
 
       slot.sheetIndex = sheetNumber;
-      if (this.pageMode === 'single') {
-        slot.frontPage = sheetNumber + 1;
-        slot.backPage = 0;
-      } else {
-        slot.frontPage = sheetNumber * 2 + 1;
-        slot.backPage =
-          sheetNumber * 2 + 2 <= this.docInfo.pageCount ? sheetNumber * 2 + 2 : 0;
-      }
+      const faces = getSheetFacePages(
+        sheetNumber,
+        this.pageMode,
+        this.docInfo.pageCount,
+        this.direction,
+      );
+      slot.frontPage = faces.frontPage;
+      slot.backPage = faces.backPage;
 
       slot.isHard = isHardPage(this.docInfo.hardMode, sheetNumber, totalSheets);
       slot.uniforms.uIsHard.value = slot.isHard ? 1 : 0;
-      slot.uniforms.uIsSingleMode.value = this.pageMode === 'single' ? 1 : 0;
       slot.uniforms.uCurlStrength.value = clamp(this.docInfo.stiffness * 0.45, 0.15, 1.0);
       slot.visible = true;
       slot.mesh.visible = true;
 
-      const targetProg = this.restingTargetForSheet(sheetNumber, activeSpread, isRtl);
+      const targetProg = getRestingProgressForSheet(
+        sheetNumber,
+        activeSpread,
+        this.pageMode,
+        this.direction,
+      );
       // Keep the outer pool slots grounded so recycling a page during rapid
       // turns never removes the last stationary sheet on either side.
-      const insidePool = Math.abs(slot.sheetIndex - activeSpread) < halfPool;
+      const insidePool = isInsideSheetPool(sheetNumber, activeSpread, SHEET_POOL_SIZE);
       setTurnTarget(slot, targetProg, canAnimate && !isNewAssignment && insidePool);
       if (!canAnimate || isNewAssignment) {
         slot.cornerBias = 0;
@@ -647,7 +685,27 @@ export class WebGLFlipEngine implements FlipEngine {
       slot.uniforms.uHasFrontMap.value = frontTex ? 1 : 0;
       slot.uniforms.uBackMap.value = backTex;
       slot.uniforms.uHasBackMap.value = backTex ? 1 : 0;
+      this.assignFitUniform(slot.uniforms.uFrontFit, slot.frontPage);
+      this.assignFitUniform(slot.uniforms.uBackFit, slot.backPage);
     }
+  }
+
+  private assignFitUniform(
+    uniform: THREE.IUniform<THREE.Vector4>,
+    pageNumber: number,
+  ): void {
+    if (pageNumber <= 0) {
+      uniform.value.set(0, 0, 1, 1);
+      return;
+    }
+    const aspect = this.pageAspects.get(pageNumber) ?? this.docInfo.pageAspectRatio;
+    const fit = fitPageContentRect(this.pageWidth, this.pageHeight, aspect);
+    uniform.value.set(
+      fit.x / Math.max(1e-6, this.pageWidth),
+      fit.y / Math.max(1e-6, this.pageHeight),
+      fit.width / Math.max(1e-6, this.pageWidth),
+      fit.height / Math.max(1e-6, this.pageHeight),
+    );
   }
 
   private tick(dt: number): boolean {
@@ -676,7 +734,7 @@ export class WebGLFlipEngine implements FlipEngine {
     let maxTurnFactor = 0;
     let shadowEdge = 0;
     const durationSec = Math.max(0.18, this.docInfo.duration / 1000);
-    const totalSheets = this.getTotalSheets();
+    const totalSheets = getTotalSheets(this.docInfo.pageCount, this.pageMode);
     let leftWeight = 0;
     let rightWeight = 0;
     const order = this.direction === 'rtl' && this.pageMode !== 'single' ? -1 : 1;
@@ -854,6 +912,8 @@ export class WebGLFlipEngine implements FlipEngine {
       pages: () => this.getSpreadLayouts(),
       zoomAt: (factor, x, y) => this.setZoom(this.zoom * factor, x, y),
       zoomed: () => this.zoom > 1.01,
+      scrollWheel: () => this.scrollWheelEnabled,
+      zoomRatio: () => this.zoomRatio,
       pan: (dx, dy) => {
         const worldScale = this.worldPerPixel();
         const halfWidth = this.pageWidth * this.getVisiblePages().length / 2;

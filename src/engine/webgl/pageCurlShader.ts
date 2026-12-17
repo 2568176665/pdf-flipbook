@@ -11,9 +11,9 @@ export interface PageCurlUniforms {
   uCornerBias: THREE.IUniform<number>;
   uPageWidth: THREE.IUniform<number>;
   uPageHeight: THREE.IUniform<number>;
-  uThickness: THREE.IUniform<number>;
+  uFrontFit: THREE.IUniform<THREE.Vector4>;
+  uBackFit: THREE.IUniform<THREE.Vector4>;
   uIsHard: THREE.IUniform<number>;
-  uIsSingleMode: THREE.IUniform<number>;
   uOpacity: THREE.IUniform<number>;
   uShininess: THREE.IUniform<number>;
   uShadowEdge: THREE.IUniform<number>;
@@ -124,6 +124,8 @@ uniform sampler2D uFrontMap;
 uniform sampler2D uBackMap;
 uniform float uHasFrontMap;
 uniform float uHasBackMap;
+uniform vec4 uFrontFit;
+uniform vec4 uBackFit;
 uniform float uOpacity;
 uniform float uShininess;
 uniform float uShadowEdge;
@@ -162,8 +164,11 @@ void main() {
 
   if (isFront) {
     vec2 frontUv = vec2(vUv.x, 1.0 - vUv.y);
-    if (uHasFrontMap > 0.5) {
-      albedo = texture(uFrontMap, frontUv).rgb;
+    vec2 fitUv = (frontUv - uFrontFit.xy) / max(uFrontFit.zw, vec2(0.0001));
+    bool insideFit =
+      fitUv.x >= 0.0 && fitUv.x <= 1.0 && fitUv.y >= 0.0 && fitUv.y <= 1.0;
+    if (uHasFrontMap > 0.5 && insideFit) {
+      albedo = texture(uFrontMap, fitUv).rgb;
     } else {
       // Subtle paper grain fallback while page bitmap renders
       float grain = fract(sin(dot(frontUv * 120.0, vec2(12.9898, 78.233))) * 43758.5453);
@@ -172,8 +177,11 @@ void main() {
   } else if (isBack) {
     // BoxGeometry's -Z face UVs already align left-to-right after 180deg Y rotation; flip Y for top-origin ImageBitmap
     vec2 backUv = vec2(vUv.x, 1.0 - vUv.y);
-    if (uHasBackMap > 0.5) {
-      albedo = texture(uBackMap, backUv).rgb;
+    vec2 fitUv = (backUv - uBackFit.xy) / max(uBackFit.zw, vec2(0.0001));
+    bool insideFit =
+      fitUv.x >= 0.0 && fitUv.x <= 1.0 && fitUv.y >= 0.0 && fitUv.y <= 1.0;
+    if (uHasBackMap > 0.5 && insideFit) {
+      albedo = texture(uBackMap, fitUv).rgb;
     } else {
       float grain = fract(sin(dot(backUv * 120.0, vec2(12.9898, 78.233))) * 43758.5453);
       albedo = mix(uPaperColor, uPaperColor * 0.97, grain * 0.35);
@@ -212,7 +220,6 @@ void main() {
 export function createPageCurlMaterial(
   pageWidth: number,
   pageHeight: number,
-  thickness: number,
 ): { material: THREE.ShaderMaterial; uniforms: PageCurlUniforms } {
   const uniforms: PageCurlUniforms = {
     uFrontMap: { value: null },
@@ -224,9 +231,9 @@ export function createPageCurlMaterial(
     uCornerBias: { value: 0 },
     uPageWidth: { value: pageWidth },
     uPageHeight: { value: pageHeight },
-    uThickness: { value: thickness },
+    uFrontFit: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uBackFit: { value: new THREE.Vector4(0, 0, 1, 1) },
     uIsHard: { value: 0 },
-    uIsSingleMode: { value: 0 },
     uOpacity: { value: 1 },
     uShininess: { value: 24 },
     uShadowEdge: { value: 0 },

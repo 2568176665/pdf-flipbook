@@ -3,6 +3,8 @@ import { clamp, type SpreadSlotLayout } from './types';
 interface GestureTarget {
   pages(): SpreadSlotLayout[];
   zoomed(): boolean;
+  scrollWheel(): boolean;
+  zoomRatio(): number;
   zoomAt(factor: number, x: number, y: number): void;
   pan(dx: number, dy: number): void;
   drag(right: boolean, amount: number, corner: number): void;
@@ -16,11 +18,13 @@ export function bindPageGestures(host: HTMLElement, target: GestureTarget): () =
   let active: AbortController | undefined;
 
   host.addEventListener('wheel', (event) => {
+    if (!target.scrollWheel()) return;
     if (!event.deltaY) return;
     event.preventDefault();
     const rect = host.getBoundingClientRect();
     const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? rect.height : 1;
-    const factor = 1.25 ** clamp(-event.deltaY * unit / 100, -1, 1);
+    const ratio = target.zoomRatio();
+    const factor = ratio ** clamp(-event.deltaY * unit / 100, -1, 1);
     target.zoomAt(factor, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
   }, { passive: false, signal });
 

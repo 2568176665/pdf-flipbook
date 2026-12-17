@@ -96,3 +96,134 @@ it('keeps the spine centered when consecutive flips recycle the resting sheets',
     raf.mockRestore();
   }
 });
+
+describe('CssFlipEngine audit regressions', () => {
+  it('uses spread bounds on odd-page documents while preserving direct target pages', () => {
+    const engine = new CssFlipEngine(createCallbacks());
+    const host = document.createElement('div');
+    engine.mount(host);
+    try {
+      engine.resize(900, 600);
+      engine.setDocumentInfo({
+        pageCount: 39, pageAspectRatio: 0.75, hardMode: 'none', duration: 400, stiffness: 1,
+      });
+      engine.gotoPage(38, true);
+      expect(engine.getCurrentPage()).toBe(38);
+      expect(engine.getVisiblePages()).toEqual([38, 39]);
+      engine.next();
+      expect(engine.getCurrentPage()).toBe(38);
+      expect(engine.getVisiblePages()).toEqual([38, 39]);
+      expect(engine.isAnimating()).toBe(false);
+
+      engine.gotoPage(1, true);
+      expect(engine.getCurrentPage()).toBe(1);
+      engine.setPageMode('single');
+      engine.gotoPage(39, true);
+      engine.next();
+      expect(engine.getCurrentPage()).toBe(39);
+
+      engine.setPageMode('double');
+      engine.gotoPage(20, true);
+      engine.setDocumentInfo({
+        pageCount: 5, pageAspectRatio: 0.75, hardMode: 'none', duration: 400, stiffness: 1,
+      });
+      expect(engine.getCurrentPage()).toBe(5);
+      expect(engine.getVisiblePages()).toEqual([4, 5]);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('keeps RTL face assignment and document-order autoplay independent', () => {
+    const engine = new CssFlipEngine(createCallbacks());
+    const host = document.createElement('div');
+    engine.mount(host);
+    try {
+      engine.resize(900, 600);
+      engine.setDirection('rtl');
+      engine.setDocumentInfo({
+        pageCount: 9, pageAspectRatio: 0.75, hardMode: 'none', duration: 400, stiffness: 1,
+      });
+      engine.gotoPage(1, true);
+      const coverLayouts = engine.getSpreadLayouts();
+      expect(coverLayouts.map((layout) => layout.pageNumber)).toEqual([1]);
+      expect(coverLayouts[0]?.side).toBe('left');
+      expect(engine.getCurrentPage()).toBe(1);
+      expect(engine.getVisiblePages()).toEqual([1]);
+      engine.next();
+      expect(engine.getCurrentPage()).toBe(1);
+      engine.prev();
+      expect(engine.getCurrentPage()).toBe(2);
+      expect(engine.getVisiblePages()).toEqual([2, 3]);
+      engine.gotoPage(9, true);
+      const layouts = engine.getSpreadLayouts();
+      expect(layouts.map((layout) => layout.pageNumber)).toEqual([8, 9]);
+      expect(layouts.find((layout) => layout.pageNumber === 8)?.side).toBe('right');
+      expect(layouts.find((layout) => layout.pageNumber === 9)?.side).toBe('left');
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('fits mixed page aspect ratios into the slot content rectangle and updates layouts', () => {
+    const engine = new CssFlipEngine(createCallbacks());
+    const host = document.createElement('div');
+    engine.mount(host);
+    try {
+      engine.resize(900, 600);
+      engine.setDocumentInfo({
+        pageCount: 5, pageAspectRatio: 0.5, hardMode: 'none', duration: 400, stiffness: 1,
+      });
+      engine.gotoPage(4, true);
+      const bitmap = { width: 300, height: 200, close() {} } as unknown as ImageBitmap;
+      engine.setPageTexture(4, { pageNumber: 4, width: 300, height: 200, bitmap, aspectRatio: 1.5 });
+      engine.setPageTexture(5, { pageNumber: 5, width: 200, height: 400, bitmap, aspectRatio: 0.5 });
+      const layouts = engine.getSpreadLayouts();
+      const wide = layouts.find((layout) => layout.pageNumber === 4)!;
+      const tall = layouts.find((layout) => layout.pageNumber === 5)!;
+      expect(wide.contentWidth / wide.contentHeight).toBeCloseTo(1.5);
+      expect(tall.contentWidth / tall.contentHeight).toBeCloseTo(0.5);
+      expect(wide.contentWidth).toBeLessThanOrEqual(wide.width);
+      expect(wide.contentHeight).toBeLessThanOrEqual(wide.height);
+      expect(wide.contentX + wide.contentWidth / 2).toBeCloseTo(wide.x + wide.width / 2);
+      expect(tall.contentY + tall.contentHeight / 2).toBeCloseTo(tall.y + tall.height / 2);
+
+      engine.setPageTexture(4, { pageNumber: 4, width: 200, height: 400, bitmap, aspectRatio: 0.5 });
+      const updated = engine.getSpreadLayouts().find((layout) => layout.pageNumber === 4)!;
+      expect(updated.contentWidth / updated.contentHeight).toBeCloseTo(0.5);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('connects wheel and zoom gesture options', () => {
+    const callbacks = createCallbacks();
+    const engine = new CssFlipEngine(callbacks);
+    const host = document.createElement('div');
+    engine.mount(host);
+    try {
+      engine.resize(900, 600);
+      engine.setDocumentInfo({
+        pageCount: 6, pageAspectRatio: 0.75, hardMode: 'none', duration: 400, stiffness: 1,
+      });
+      engine.setGestureOptions({ scrollWheel: true, zoomRatio: 1.5 });
+      const enabledEvent = new WheelEvent('wheel', {
+        deltaY: -100, clientX: 100, clientY: 100, cancelable: true, bubbles: true,
+      });
+      host.dispatchEvent(enabledEvent);
+      expect(enabledEvent.defaultPrevented).toBe(true);
+      expect(callbacks.onZoomChange).toHaveBeenLastCalledWith(1.5, 1, 3.2);
+
+      engine.setZoom(1);
+      engine.setGestureOptions({ scrollWheel: false });
+      const disabledEvent = new WheelEvent('wheel', {
+        deltaY: -100, clientX: 100, clientY: 100, cancelable: true, bubbles: true,
+      });
+      host.dispatchEvent(disabledEvent);
+      expect(disabledEvent.defaultPrevented).toBe(false);
+      expect(callbacks.onZoomChange).toHaveBeenLastCalledWith(1, 1, 3.2);
+    } finally {
+      engine.dispose();
+    }
+  });
+});

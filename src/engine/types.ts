@@ -13,6 +13,8 @@ export interface PageTextureData {
   width: number;
   height: number;
   bitmap: ImageBitmap;
+  /** Exact PDF page width/height ratio (scale-1 viewport). */
+  aspectRatio?: number;
 }
 
 export interface SpreadSlotLayout {
@@ -23,6 +25,11 @@ export interface SpreadSlotLayout {
   y: number;
   width: number;
   height: number;
+  /** Fitted page content rect inside the slot (letterboxed for mixed page sizes). */
+  contentX: number;
+  contentY: number;
+  contentWidth: number;
+  contentHeight: number;
 }
 
 export interface FlipEngineCallbacks {
@@ -32,6 +39,13 @@ export interface FlipEngineCallbacks {
   onZoomChange: (zoom: number, minZoom: number, maxZoom: number) => void;
   onRequestPages: (visiblePages: number[]) => void;
   onSpreadLayoutChange: (layouts: SpreadSlotLayout[]) => void;
+}
+
+export interface FlipGestureOptions {
+  /** Whether the mouse wheel zooms the viewer instead of scrolling the page. */
+  scrollWheel: boolean;
+  /** Multiplier applied to zoom per wheel/button step. */
+  zoomRatio: number;
 }
 
 export interface FlipEngine {
@@ -44,6 +58,7 @@ export interface FlipEngine {
   setPageMode(mode: PageMode): void;
   setDirection(direction: Direction): void;
   setTheme(theme: ResolvedTheme): void;
+  setGestureOptions(options: Partial<FlipGestureOptions>): void;
   setZoom(zoom: number): void;
   zoomBy(delta: number): void;
   resize(width: number, height: number): void;

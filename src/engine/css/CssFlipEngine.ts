@@ -1,5 +1,16 @@
 import { bindPageGestures } from '../pageGestures';
-import { advancePage, pageExtents, setTurnTarget } from '../stepTurn';
+import {
+  advancePage,
+  fitPageContentRect,
+  getAdjacentPage,
+  getRestingProgressForSheet,
+  getSheetFacePages,
+  getSheetWindow,
+  getTotalSheets,
+  isInsideSheetPool,
+  pageExtents,
+  setTurnTarget,
+} from '../stepTurn';
 import { RafLoop } from '../rafLoop';
 import {
   clamp,
@@ -10,6 +21,7 @@ import {
   type BookDocumentInfo,
   type FlipEngine,
   type FlipEngineCallbacks,
+  type FlipGestureOptions,
   type PageTextureData,
   type SpreadSlotLayout,
 } from '../types';
@@ -48,6 +60,7 @@ export class CssFlipEngine implements FlipEngine {
   private sheets: CssSheetSlot[] = [];
 
   private readonly bitmapMap = new Map<number, PageTextureData>();
+  private readonly pageAspects = new Map<number, number>();
 
   private docInfo: BookDocumentInfo = {
     pageCount: 0,
@@ -71,6 +84,8 @@ export class CssFlipEngine implements FlipEngine {
   private zoom = 1;
   private readonly minZoom = 1;
   private readonly maxZoom = 3.2;
+  private zoomRatio = 1.25;
+  private scrollWheelEnabled = true;
   private panX = 0;
   private panY = 0;
   private targetPanX = 0;
@@ -122,7 +137,18 @@ export class CssFlipEngine implements FlipEngine {
 
   public setDocumentInfo(info: BookDocumentInfo): void {
     this.docInfo = info;
-    this.currentSpreadIndex = pageToSpreadIndex(this.currentPage, this.pageMode);
+    this.pageAspects.clear();
+    if (info.pageCount > 0) {
+      this.currentPage = clamp(Math.round(this.currentPage), 1, info.pageCount);
+      this.currentSpreadIndex = clamp(
+        pageToSpreadIndex(this.currentPage, this.pageMode),
+        0,
+        getMaxSpreadIndex(info.pageCount, this.pageMode),
+      );
+    } else {
+      this.currentPage = 1;
+      this.currentSpreadIndex = 0;
+    }
     this.computeBookDimensions();
     this.syncBookLayout(true);
     this.applyDomTransforms();
@@ -163,16 +189,26 @@ export class CssFlipEngine implements FlipEngine {
 
   public next(): void {
     if (this.docInfo.pageCount <= 0) return;
-    const step = this.pageMode === 'single' ? 1 : 2;
-    const delta = this.direction === 'rtl' ? -step : step;
-    this.gotoPage(clamp(this.currentPage + delta, 1, this.docInfo.pageCount));
+    const target = getAdjacentPage(
+      this.currentPage,
+      this.docInfo.pageCount,
+      this.pageMode,
+      this.direction,
+      true,
+    );
+    if (target !== this.currentPage) this.gotoPage(target);
   }
 
   public prev(): void {
     if (this.docInfo.pageCount <= 0) return;
-    const step = this.pageMode === 'single' ? 1 : 2;
-    const delta = this.direction === 'rtl' ? step : -step;
-    this.gotoPage(clamp(this.currentPage + delta, 1, this.docInfo.pageCount));
+    const target = getAdjacentPage(
+      this.currentPage,
+      this.docInfo.pageCount,
+      this.pageMode,
+      this.direction,
+      false,
+    );
+    if (target !== this.currentPage) this.gotoPage(target);
   }
 
   public setPageMode(mode: PageMode): void {
@@ -202,6 +238,15 @@ export class CssFlipEngine implements FlipEngine {
     }
   }
 
+  public setGestureOptions(options: Partial<FlipGestureOptions>): void {
+    if (typeof options.scrollWheel === 'boolean') {
+      this.scrollWheelEnabled = options.scrollWheel;
+    }
+    if (typeof options.zoomRatio === 'number' && Number.isFinite(options.zoomRatio)) {
+      this.zoomRatio = clamp(options.zoomRatio, 1.01, 4);
+    }
+  }
+
   public setZoom(zoom: number, x = 0, y = 0): void {
     const nextZoom = clamp(zoom, this.minZoom, this.maxZoom);
     if (Math.abs(nextZoom - this.zoom) < 0.001) return;
@@ -216,7 +261,7 @@ export class CssFlipEngine implements FlipEngine {
   }
 
   public zoomBy(delta: number): void {
-    const step = delta > 0 ? 1.25 : 1 / 1.25;
+    const step = delta > 0 ? this.zoomRatio : 1 / this.zoomRatio;
     this.setZoom(this.zoom * step);
   }
 
@@ -233,11 +278,25 @@ export class CssFlipEngine implements FlipEngine {
   public setPageTexture(pageNumber: number, data: PageTextureData): void {
     if (this.disposed) return;
     this.bitmapMap.set(pageNumber, data);
+    const aspect =
+      data.aspectRatio ||
+      (data.height > 0 ? data.width / data.height : this.docInfo.pageAspectRatio);
+    let aspectChanged = false;
+    if (aspect > 0 && Number.isFinite(aspect)) {
+      const previous = this.pageAspects.get(pageNumber);
+      if (previous === undefined || Math.abs(previous - aspect) > 1e-6) {
+        this.pageAspects.set(pageNumber, aspect);
+        aspectChanged = true;
+      }
+    }
     this.paintPageToActiveSheets(pageNumber, data);
+    if (aspectChanged) this.emitSpreadLayouts();
   }
 
   public clearPageTexture(pageNumber: number): void {
-    this.bitmapMap.delete(pageNumber);
+    if (this.disposed) return;
+    const hadBitmap = this.bitmapMap.delete(pageNumber);
+    const hadAspect = this.pageAspects.delete(pageNumber);
     for (const slot of this.sheets) {
       if (slot.frontPage === pageNumber) {
         this.clearCanvas(slot.frontCanvas);
@@ -246,6 +305,7 @@ export class CssFlipEngine implements FlipEngine {
         this.clearCanvas(slot.backCanvas);
       }
     }
+    if (hadBitmap || hadAspect) this.emitSpreadLayouts();
   }
 
   public getCurrentPage(): number {
@@ -277,6 +337,8 @@ export class CssFlipEngine implements FlipEngine {
             : pageNumber === 1 || pageNumber % 2 === 1;
 
       const x = isRightSide ? centerX : centerX - w;
+      const aspect = this.pageAspects.get(pageNumber) ?? this.docInfo.pageAspectRatio;
+      const content = fitPageContentRect(w, h, aspect);
 
       return {
         pageNumber,
@@ -285,6 +347,10 @@ export class CssFlipEngine implements FlipEngine {
         y: topY,
         width: w,
         height: h,
+        contentX: x + content.x,
+        contentY: topY + content.y,
+        contentWidth: content.width,
+        contentHeight: content.height,
       };
     });
   }
@@ -376,45 +442,17 @@ export class CssFlipEngine implements FlipEngine {
     }
   }
 
-  private getTotalSheets(): number {
-    if (this.docInfo.pageCount <= 0) return 0;
-    if (this.pageMode === 'single') return this.docInfo.pageCount;
-    return Math.ceil(this.docInfo.pageCount / 2);
-  }
-
-  private restingTargetForSheet(
-    sheetNumber: number,
-    activeSpread: number,
-    isRtl: boolean,
-  ): number {
-    const restsOnLeft =
-      this.pageMode === 'single'
-        ? sheetNumber < activeSpread
-        : isRtl
-          ? sheetNumber >= activeSpread
-          : sheetNumber < activeSpread;
-    return restsOnLeft ? 1 : 0;
-  }
-
   private syncBookLayout(immediate: boolean, prevSpreadIndex?: number): void {
-    const totalSheets = this.getTotalSheets();
+    const totalSheets = getTotalSheets(this.docInfo.pageCount, this.pageMode);
     if (totalSheets === 0) return;
 
     const maxSpread = getMaxSpreadIndex(this.docInfo.pageCount, this.pageMode);
     const activeSpread = clamp(this.currentSpreadIndex, 0, maxSpread);
-    const isRtl = this.direction === 'rtl';
 
     const prevSpread = prevSpreadIndex ?? activeSpread;
     const canAnimate = !immediate && Math.abs(activeSpread - prevSpread) === 1;
 
-    const halfPool = Math.floor(SHEET_POOL_SIZE / 2);
-    const desired: number[] = [];
-    for (let offset = -halfPool; offset <= SHEET_POOL_SIZE - halfPool - 1; offset++) {
-      const logicalSheet = activeSpread + offset;
-      if (logicalSheet >= 0 && logicalSheet < totalSheets) {
-        desired.push(logicalSheet);
-      }
-    }
+    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_POOL_SIZE);
 
     // Keep a slot bound to the same physical sheet across turns so the
     // turning sheet continues from its current progress (real page flip).
@@ -452,22 +490,31 @@ export class CssFlipEngine implements FlipEngine {
       const prevFront = slot.frontPage;
       const prevBack = slot.backPage;
 
-      if (this.pageMode === 'single') {
-        slot.frontPage = logicalSheet + 1;
-        slot.backPage = 0;
-      } else {
-        slot.frontPage = logicalSheet * 2 + 1;
-        slot.backPage =
-          logicalSheet * 2 + 2 <= this.docInfo.pageCount ? logicalSheet * 2 + 2 : 0;
-      }
+      const faces = getSheetFacePages(
+        logicalSheet,
+        this.pageMode,
+        this.docInfo.pageCount,
+        this.direction,
+      );
+      slot.frontPage = faces.frontPage;
+      slot.backPage = faces.backPage;
 
       slot.isHard = isHardPage(this.docInfo.hardMode, logicalSheet, totalSheets);
       slot.root.classList.toggle('fb-css-hard', slot.isHard);
 
-      const targetProg = this.restingTargetForSheet(logicalSheet, activeSpread, isRtl);
+      const targetProg = getRestingProgressForSheet(
+        logicalSheet,
+        activeSpread,
+        this.pageMode,
+        this.direction,
+      );
       // Keep the outer pool slots grounded so recycling a page during rapid
       // turns never removes the last stationary sheet on either side.
-      const insidePool = Math.abs(slot.sheetIndex - activeSpread) < halfPool;
+      const insidePool = isInsideSheetPool(
+        slot.sheetIndex,
+        activeSpread,
+        SHEET_POOL_SIZE,
+      );
       setTurnTarget(slot, targetProg, canAnimate && !isNew && insidePool);
 
       if (isNew || prevFront !== slot.frontPage) {
@@ -524,6 +571,15 @@ export class CssFlipEngine implements FlipEngine {
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    const aspect =
+      this.pageAspects.get(data.pageNumber) ??
+      data.aspectRatio ??
+      (data.height > 0 ? data.width / data.height : this.docInfo.pageAspectRatio);
+    const fit = fitPageContentRect(this.pageCssWidth, this.pageCssHeight, aspect);
+    canvas.style.left = `${(fit.x / Math.max(1, this.pageCssWidth)) * 100}%`;
+    canvas.style.top = `${(fit.y / Math.max(1, this.pageCssHeight)) * 100}%`;
+    canvas.style.width = `${(fit.width / Math.max(1, this.pageCssWidth)) * 100}%`;
+    canvas.style.height = `${(fit.height / Math.max(1, this.pageCssHeight)) * 100}%`;
     try {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(data.bitmap, 0, 0, canvas.width, canvas.height);
@@ -636,6 +692,8 @@ export class CssFlipEngine implements FlipEngine {
       pages: () => this.getSpreadLayouts(),
       zoomAt: (factor, x, y) => this.setZoom(this.zoom * factor, x, y),
       zoomed: () => this.zoom > 1.01,
+      scrollWheel: () => this.scrollWheelEnabled,
+      zoomRatio: () => this.zoomRatio,
       pan: (dx, dy) => {
         const width = this.pageCssWidth * this.zoom * this.getVisiblePages().length;
         const maxPanX = Math.max(0, (width - this.viewportWidth) / 2 + 16);

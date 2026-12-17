@@ -39,6 +39,7 @@ export interface FlipbookUIState {
     outline: OutlineNode[];
     initialPage: number;
   }) => void;
+  resetDocument: () => void;
   setCurrentPage: (page: number) => void;
   setPageMode: (mode: PageMode) => void;
   setDirection: (direction: Direction) => void;
@@ -52,6 +53,7 @@ export interface FlipbookUIState {
   setHelpOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   toggleSound: () => void;
+  setSoundEnabled: (enabled: boolean) => void;
   setAutoPlay: (active: boolean) => void;
   setLoading: (loading: boolean, message?: string) => void;
   setError: (error: string | null) => void;
@@ -106,6 +108,17 @@ export function createFlipbookStore(
         errorMessage: null,
       }),
 
+    resetDocument: () =>
+      set({
+        totalPages: 0,
+        documentTitle: '',
+        outline: [],
+        currentPage: 1,
+        isLoading: true,
+        loadingMessage: 'Loading PDF...',
+        errorMessage: null,
+      }),
+
     setCurrentPage: (currentPage) => set({ currentPage }),
     setPageMode: (pageMode) => set({ pageMode }),
     setDirection: (direction) => set({ direction }),
@@ -124,6 +137,7 @@ export function createFlipbookStore(
     setHelpOpen: (isHelpOpen) => set({ isHelpOpen }),
     setSearchOpen: (isSearchOpen) => set({ isSearchOpen }),
     toggleSound: () => set((state) => ({ soundEnabled: !state.soundEnabled })),
+    setSoundEnabled: (soundEnabled) => set({ soundEnabled }),
     setAutoPlay: (autoPlay) => set({ autoPlay }),
     setLoading: (isLoading, message) =>
       set((state) => ({

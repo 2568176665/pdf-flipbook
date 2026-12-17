@@ -1,7 +1,5 @@
 export type PageMode = 'single' | 'double';
 
-export type SinglePageMode = 'zoom' | 'booklet';
-
 export type Direction = 'ltr' | 'rtl';
 
 export type ThemeMode = 'light' | 'dark' | 'auto';
@@ -31,8 +29,6 @@ export interface FlipbookOptions {
   engine?: 'auto' | EngineKind;
   /** Page spread mode */
   pageMode?: PageMode | 'auto';
-  /** Single page behavior */
-  singlePageMode?: SinglePageMode;
   /** Reading direction */
   direction?: Direction;
   /** Initial theme */

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { advancePage, pageExtents, setTurnTarget, stepTurn } from '../../src/engine/stepTurn';
+import {
+  advancePage,
+  fitPageContentRect,
+  getAdjacentPage,
+  getNextDocumentSpreadPage,
+  getRestingProgressForSheet,
+  getSheetFacePages,
+  getSheetWindow,
+  getTotalSheets,
+  pageExtents,
+  setTurnTarget,
+  stepTurn,
+} from '../../src/engine/stepTurn';
 
 describe('page turn timing', () => {
   it('settles without reversing at 20 fps for a short turn', () => {
@@ -69,4 +81,53 @@ it('keeps position and velocity when reversing an automatic turn or releasing a 
   setTurnTarget(sheet, 0, false);
   expect(sheet.progress).toBe(0);
   expect(sheet.velocity).toBe(0);
+});
+
+describe('shared navigation and sheet rules', () => {
+  it('stops on the final spread of an odd-page document', () => {
+    expect(getAdjacentPage(38, 39, 'double', 'ltr', true)).toBe(38);
+    expect(getAdjacentPage(39, 39, 'double', 'ltr', true)).toBe(39);
+    expect(getAdjacentPage(38, 39, 'double', 'ltr', false)).toBe(36);
+    expect(getAdjacentPage(1, 39, 'double', 'ltr', true)).toBe(3);
+    expect(getAdjacentPage(2, 39, 'double', 'ltr', true)).toBe(4);
+    expect(getAdjacentPage(38, 39, 'single', 'ltr', true)).toBe(39);
+    expect(getAdjacentPage(39, 39, 'single', 'ltr', true)).toBe(39);
+  });
+
+  it('steps in physical direction for RTL and advances document order for autoplay', () => {
+    expect(getAdjacentPage(6, 12, 'double', 'rtl', true)).toBe(4);
+    expect(getAdjacentPage(1, 12, 'double', 'rtl', true)).toBe(1);
+    expect(getAdjacentPage(1, 12, 'double', 'rtl', false)).toBe(2);
+    expect(getNextDocumentSpreadPage(1, 12, 'double')).toBe(2);
+    expect(getNextDocumentSpreadPage(4, 12, 'double')).toBe(6);
+    expect(getNextDocumentSpreadPage(10, 12, 'double')).toBe(12);
+    expect(getNextDocumentSpreadPage(12, 12, 'double')).toBe(1);
+    expect(getNextDocumentSpreadPage(39, 39, 'double')).toBe(1);
+    expect(getNextDocumentSpreadPage(2, 4, 'single')).toBe(3);
+  });
+
+  it('assigns RTL physical faces so the cover shows page 1 and spreads stay consecutive', () => {
+    expect(getSheetFacePages(0, 'double', 8, 'ltr')).toEqual({ frontPage: 1, backPage: 2 });
+    expect(getSheetFacePages(0, 'double', 8, 'rtl')).toEqual({ frontPage: 2, backPage: 1 });
+    expect(getRestingProgressForSheet(0, 0, 'double', 'rtl')).toBe(1);
+    expect(getRestingProgressForSheet(0, 1, 'double', 'rtl')).toBe(0);
+    expect(getRestingProgressForSheet(1, 1, 'double', 'rtl')).toBe(1);
+    expect(getSheetFacePages(1, 'double', 5, 'rtl')).toEqual({ frontPage: 4, backPage: 3 });
+    expect(getSheetFacePages(2, 'double', 5, 'ltr')).toEqual({ frontPage: 5, backPage: 0 });
+    expect(getTotalSheets(5, 'double')).toBe(3);
+    expect(getTotalSheets(5, 'single')).toBe(5);
+    expect(getSheetWindow(1, 4, 5)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('fits each page into the same letterboxed content rectangle', () => {
+    expect(fitPageContentRect(400, 600, 0.5)).toEqual({
+      x: 50, y: 0, width: 300, height: 600,
+    });
+    expect(fitPageContentRect(400, 600, 2)).toEqual({
+      x: 0, y: 200, width: 400, height: 200,
+    });
+    expect(fitPageContentRect(400, 600, Number.NaN)).toEqual({
+      x: 0, y: (600 - 400 / 0.707) / 2, width: 400, height: 400 / 0.707,
+    });
+  });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { getMaxSpreadIndex, pageToSpreadIndex } from '../engine/types';
 import type { ActiveSidebar, Direction, PageMode, ResolvedTheme } from '../types/flipbook';
 import {
   BookOpenIcon,
@@ -118,8 +119,10 @@ export function Toolbar({
   }, []);
 
   const isRtl = direction === 'rtl';
-  const atStart = currentPage <= 1;
-  const atEnd = totalPages > 0 && currentPage >= totalPages;
+  const spreadIndex = pageToSpreadIndex(currentPage, pageMode);
+  const maxSpread = getMaxSpreadIndex(totalPages, pageMode);
+  const atStart = spreadIndex <= 0;
+  const atEnd = totalPages > 0 && spreadIndex >= maxSpread;
   const prevDisabled = isRtl ? atEnd : atStart;
   const nextDisabled = isRtl ? atStart : atEnd;
 

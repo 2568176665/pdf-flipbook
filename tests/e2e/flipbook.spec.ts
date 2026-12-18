@@ -249,7 +249,7 @@ test.describe('Rapid flipping, prefetch cancellation, and texture disposal', () 
 });
 
 test.describe('TextLayer, native dialog, and contact popover', () => {
-  test('renders selectable PDF TextLayer and opens/closes native dialogs and popovers', async ({
+  test('renders PDF TextLayer and opens/closes native dialogs and popovers', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -262,7 +262,7 @@ test.describe('TextLayer, native dialog, and contact popover', () => {
     await page.goto('/?pdf=/test-fixture.pdf&engine=webgl&page=2&duration=120');
     await waitForViewerReady(page);
 
-    // TextLayer should contain selectable PDF text for settled page 2
+    // TextLayer should contain PDF text for settled page 2
     await expect(page.locator('.textLayer').first()).toContainText(
       'Great-Will Flipbook Test Text - Page 2',
     );

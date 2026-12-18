@@ -242,9 +242,14 @@
   }
 
   .fb-pdf-page-overlay .textLayer {
-    pointer-events: auto;
-    user-select: text;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none;
     inset: 0;
+  }
+
+  .fb-pdf-page-overlay .textLayer :is(span, br) {
+    cursor: default;
   }
 
   .fb-pdf-page-overlay .annotationLayer {

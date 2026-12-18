@@ -39,7 +39,6 @@ export function bindPageGestures(host: HTMLElement, target: GestureTarget): () =
       x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height);
     const pan = target.zoomed();
     if (!page && !pan) return;
-    const selecting = down.pointerType === 'mouse' && el instanceof Element && el.closest('.textLayer span');
     const threshold = down.pointerType === 'mouse' ? 5 : 10;
     const span = Math.max(160, (page?.width ?? rect.width) * 1.35);
     let last = down;
@@ -57,7 +56,7 @@ export function bindPageGestures(host: HTMLElement, target: GestureTarget): () =
       if (!moved) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) < threshold) return;
         moved = true;
-        if (!pan && !selecting && Math.abs(dx) > Math.abs(dy)) right = dx < 0;
+        if (!pan && Math.abs(dx) > Math.abs(dy)) right = dx < 0;
       }
       if (pan) {
         target.pan(e.clientX - last.clientX, e.clientY - last.clientY);
@@ -78,7 +77,7 @@ export function bindPageGestures(host: HTMLElement, target: GestureTarget): () =
         if (cancelled || e.timeStamp - last.timeStamp > 100) velocity = 0;
         const flick = amount > 0.05 && (right ? velocity : -velocity) > 0.9;
         target.release(!cancelled && (amount >= 0.23 || flick), clamp(velocity, -3.5, 3.5));
-      } else if (!cancelled && !moved && !pan && page && !window.getSelection()?.toString()) {
+      } else if (!cancelled && !moved && !pan && page) {
         target.tap(page.side === 'single' ? x >= page.x + page.width / 2 : page.side === 'right');
       }
     };

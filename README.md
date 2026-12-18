@@ -6,7 +6,7 @@
 
 - **构建与语言**：Vite + TypeScript 严格模式（`strict`、`noUncheckedIndexedAccess`）；支持应用构建、ESM 库模式（`vite.lib.config.ts`）以及 Web Component（`<pdf-flipbook>`）封装。
 - **应用外壳**：React 19 + 实例隔离的 Zustand store（仅管理当前页、跨页模式、缩放、主题、侧栏与弹窗开关等低频状态）。
-- **PDF 渲染**：`pdfjs-dist`（ESM + Web Worker），通过 `getDocument()`、`page.render()`、`RenderTask.cancel()` 渲染为 `ImageBitmap`，并挂载官方 `TextLayer` 与 `AnnotationLayer` 提供可选中文本、链接、表单与屏幕阅读器支持。
+- **PDF 渲染**：`pdfjs-dist`（ESM + Web Worker），通过 `getDocument()`、`page.render()`、`RenderTask.cancel()` 渲染为 `ImageBitmap`，并挂载官方 `TextLayer` 与 `AnnotationLayer` 提供文本搜索、屏幕阅读器、链接与表单支持；画册文本层已禁用选中，避免拖选高亮干扰翻页。
 - **3D 卷曲与降级引擎**：
   - `WebGLFlipEngine`：Three.js WebGL2 + 自定义 GLSL `ShaderMaterial`（圆柱/贝塞尔卷曲变形、纸张厚度、高光、书脊/投射阴影与双面纹理映射）。
   - `CssFlipEngine`：实现同一套 `FlipEngine` 接口的 CSS 3D 降级引擎，在低端设备或不支持 WebGL2 时自动降级。
@@ -30,7 +30,7 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 默认画册位于 `public/pdf/Product Catalog.pdf`。可通过 `/?engine=css&mode=double&theme=dark#page=3` 指定引擎、模式、主题和起始页。分享链接中的 `#page` 优先于查询参数 `page`。搜索和主题切换位于工具栏的“更多”菜单。
 
-双页模式下点击封面或右页前进，点击左页后退。单页模式下轻触页面左右半区切换前后页。横向滑动可以翻页，放大后拖动可平移画面。鼠标从文字上开始拖动可选择文本。开启系统“减少动态效果”后可直接切换页面。
+双页模式下点击封面或右页前进，点击左页后退。单页模式下轻触页面左右半区切换前后页。横向滑动可以翻页，放大后拖动可平移画面。画册文字已禁用选中，从文字区域开始拖动同样可以翻页，不会出现选框高亮。开启系统“减少动态效果”后可直接切换页面。
 
 宽屏下按住进度条可查看页码，拖动时画册同步跳转。滚轮以鼠标指针为中心缩放，停止滚动后补绘当前页面的高清内容。也可点击页码输入目标页并按 Enter。点击工具栏的缩放百分比可在适应屏幕和 175% 之间切换。
 
@@ -38,8 +38,8 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 ## 加载性能与部署
 
-- PDF.js 按需分段请求 PDF，服务器需支持 HTTP Range（返回 `Accept-Ranges: bytes` 与 `206 Partial Content`）；本地开发与 `vite preview` 已通过 `vite.config.ts` 中的中间件声明。不支持 Range 的静态服务器会回退为完整下载。
-- 生产环境建议为 JS 与 PDF.js Worker 开启 gzip/brotli；`vite preview` 已自动压缩。
+- PDF.js 按需分段请求 PDF，服务器需支持 HTTP Range（返回 `Accept-Ranges: bytes` 与 `206 Partial Content`）；本地开发与 `vite preview` 已通过 `vite.config.ts` 中的中间件声明，Cloudflare Pages 部署通过 `functions/pdf/[[path]].js` 在边缘补全 Range 响应（`/pdf/*` 静态文件不支持 Range 时自动切片返回 206）。不支持 Range 的静态服务器会回退为完整下载。
+- 生产环境建议为 JS 与 PDF.js Worker 开启 gzip/brotli；`vite preview` 已自动压缩。`public/_headers` 为带哈希的 `/assets/*` 设置一年 immutable 缓存，并为图片、音效与 CMap 设置长缓存；PDF 由 Pages Function 设置 5 分钟缓存以保证换版后能及时更新。
 - `npm run build` 会自动执行 `npm run optimize:pdf`，压缩并线性化 `public/pdf/Product Catalog.pdf` 后再构建站点。该步骤需要 Python 3.11+ 和 pip，首次运行会通过 pip 自动安装固定版本的 PyMuPDF、Pillow、pikepdf 到 `node_modules/.cache`，不依赖 uv。更新画册时直接替换该 PDF 后重新运行 `npm run build` 即可；已优化的文件会通过元数据标记跳过重复压缩。也可单独运行 `npm run optimize:pdf`。
 
 ## 嵌入方式

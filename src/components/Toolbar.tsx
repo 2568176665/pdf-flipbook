@@ -42,7 +42,7 @@ interface ToolbarProps {
   downloadUrl: string | null;
   enableSearch: boolean;
   hasOutline: boolean;
-  searchPopoverId: string;
+  onOpenSearch: () => void;
   onPrev: () => void;
   onNext: () => void;
   onGotoPage: (page: number, immediate?: boolean) => void;
@@ -76,7 +76,7 @@ export function Toolbar({
   downloadUrl,
   enableSearch,
   hasOutline,
-  searchPopoverId,
+  onOpenSearch,
   onPrev,
   onNext,
   onGotoPage,
@@ -371,8 +371,10 @@ export function Toolbar({
             type="button"
             className="fb-menu-item"
             role="menuitem"
-            popoverTarget={searchPopoverId}
-            onClick={closeMoreMenu}
+            onClick={() => {
+              closeMoreMenu();
+              onOpenSearch();
+            }}
           >
             <SearchIcon />
             <span>Search</span>

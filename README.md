@@ -40,6 +40,7 @@ npm run test:e2e     # 运行 Playwright 视觉回归与 E2E 测试
 
 - PDF.js 按需分段请求 PDF，服务器需支持 HTTP Range（返回 `Accept-Ranges: bytes` 与 `206 Partial Content`）；本地开发与 `vite preview` 已通过 `vite.config.ts` 中的中间件声明，Cloudflare Pages 部署通过 `functions/pdf/[[path]].js` 在边缘补全 Range 响应（`/pdf/*` 静态文件不支持 Range 时自动切片返回 206）。不支持 Range 的静态服务器会回退为完整下载。
 - 生产环境建议为 JS 与 PDF.js Worker 开启 gzip/brotli；`vite preview` 已自动压缩。`public/_headers` 为带哈希的 `/assets/*` 设置一年 immutable 缓存，并为图片、音效与 CMap 设置长缓存；PDF 由 Pages Function 设置 5 分钟缓存以保证换版后能及时更新。
+- `index.html` 内联首屏静态加载占位，HTML/CSS 到达即可显示背景与加载动画；React 挂载后自动替换。PDF 文本/链接图层与分享、帮助、搜索弹窗通过动态 import 延迟加载，避免阻塞首屏主包解析。
 - `npm run build` 会自动执行 `npm run optimize:pdf`，压缩并线性化 `public/pdf/Product Catalog.pdf` 后再构建站点。该步骤需要 Python 3.11+ 和 pip，首次运行会通过 pip 自动安装固定版本的 PyMuPDF、Pillow、pikepdf 到 `node_modules/.cache`，不依赖 uv。更新画册时直接替换该 PDF 后重新运行 `npm run build` 即可；已优化的文件会通过元数据标记跳过重复压缩。也可单独运行 `npm run optimize:pdf`。
 
 ## 嵌入方式

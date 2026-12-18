@@ -1,5 +1,7 @@
 import {
   forwardRef,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -29,11 +31,22 @@ import type {
   ThemeMode,
 } from '../types/flipbook';
 import { ContactPopover } from './ContactPopover';
-import { HelpDialog, SearchPopover, ShareDialog } from './Dialogs';
 import { ChevronLeftIcon, ChevronRightIcon } from './Icons';
-import { PdfOverlayLayer } from './PdfOverlayLayer';
 import { Sidebar } from './Sidebar';
 import { Toolbar } from './Toolbar';
+
+const PdfOverlayLayer = lazy(() =>
+  import('./PdfOverlayLayer').then((module) => ({ default: module.PdfOverlayLayer })),
+);
+const ShareDialog = lazy(() =>
+  import('./Dialogs').then((module) => ({ default: module.ShareDialog })),
+);
+const HelpDialog = lazy(() =>
+  import('./Dialogs').then((module) => ({ default: module.HelpDialog })),
+);
+const SearchPopover = lazy(() =>
+  import('./Dialogs').then((module) => ({ default: module.SearchPopover })),
+);
 
 export interface FlipbookHandle {
   gotoPage: (page: number) => void;
@@ -163,6 +176,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
     const activeSidebar = useStore(store, (s) => s.activeSidebar);
     const isShareOpen = useStore(store, (s) => s.isShareOpen);
     const isHelpOpen = useStore(store, (s) => s.isHelpOpen);
+    const isSearchOpen = useStore(store, (s) => s.isSearchOpen);
     const soundEnabled = useStore(store, (s) => s.soundEnabled);
     const autoPlay = useStore(store, (s) => s.autoPlay);
     const isLoading = useStore(store, (s) => s.isLoading);
@@ -803,16 +817,20 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
       >
         <div className="fb-stage-shell">
           <div ref={stageHostRef} className="fb-stage-viewport">
-            <PdfOverlayLayer
-              pdfService={pdfService}
-              documentVersion={documentVersion}
-              layouts={spreadLayouts}
-              isAnimating={isAnimating}
-              enabled={enableAnnotation && !isLoading && !errorMessage}
-              retryAttempt={pageLayerAttempt}
-              onLayerError={handleLayerError}
-              onNavigatePage={handleGotoPage}
-            />
+            {enableAnnotation && spreadLayouts.length > 0 && !errorMessage && (
+              <Suspense fallback={null}>
+                <PdfOverlayLayer
+                  pdfService={pdfService}
+                  documentVersion={documentVersion}
+                  layouts={spreadLayouts}
+                  isAnimating={isAnimating}
+                  enabled={!isLoading}
+                  retryAttempt={pageLayerAttempt}
+                  onLayerError={handleLayerError}
+                  onNavigatePage={handleGotoPage}
+                />
+              </Suspense>
+            )}
           </div>
         </div>
 
@@ -868,7 +886,7 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
             downloadUrl={typeof source === 'string' ? source : null}
             enableSearch={search}
             hasOutline={outline.length > 0}
-            searchPopoverId={searchPopoverId}
+            onOpenSearch={() => store.getState().setSearchOpen(true)}
             onPrev={handlePrev}
             onNext={handleNext}
             onGotoPage={handleGotoPage}
@@ -923,24 +941,36 @@ export const FlipbookViewer = forwardRef<FlipbookHandle, FlipbookOptions>(
 
         {showContactWidget && <ContactPopover />}
 
-        <ShareDialog
-          open={isShareOpen}
-          shareUrl={shareUrl}
-          onClose={() => store.getState().setShareOpen(false)}
-        />
+        {isShareOpen && (
+          <Suspense fallback={null}>
+            <ShareDialog
+              open
+              shareUrl={shareUrl}
+              onClose={() => store.getState().setShareOpen(false)}
+            />
+          </Suspense>
+        )}
 
-        <HelpDialog
-          open={isHelpOpen}
-          onClose={() => store.getState().setHelpOpen(false)}
-        />
+        {isHelpOpen && (
+          <Suspense fallback={null}>
+            <HelpDialog
+              open
+              onClose={() => store.getState().setHelpOpen(false)}
+            />
+          </Suspense>
+        )}
 
-        {search && (
-          <SearchPopover
-            id={searchPopoverId}
-            pdfService={pdfService}
-            documentVersion={documentVersion}
-            onNavigatePage={handleGotoPage}
-          />
+        {search && isSearchOpen && (
+          <Suspense fallback={null}>
+            <SearchPopover
+              id={searchPopoverId}
+              pdfService={pdfService}
+              documentVersion={documentVersion}
+              onNavigatePage={handleGotoPage}
+              open
+              onClose={() => store.getState().setSearchOpen(false)}
+            />
+          </Suspense>
         )}
       </div>
     );

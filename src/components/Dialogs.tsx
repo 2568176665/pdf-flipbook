@@ -229,6 +229,8 @@ interface SearchPopoverProps {
   pdfService: PdfService;
   documentVersion: number;
   onNavigatePage: (pageNumber: number) => void;
+  open?: boolean;
+  onClose?: () => void;
 }
 
 export function SearchPopover({
@@ -236,6 +238,8 @@ export function SearchPopover({
   pdfService,
   documentVersion,
   onNavigatePage,
+  open,
+  onClose,
 }: SearchPopoverProps) {
   const titleId = useId();
   const [query, setQuery] = useState('');
@@ -243,6 +247,8 @@ export function SearchPopover({
   const [results, setResults] = useState<PdfSearchMatch[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -292,6 +298,7 @@ export function SearchPopover({
         abortRef.current?.abort();
         abortRef.current = null;
         setSearching(false);
+        onCloseRef.current?.();
       }
     };
     dialog.addEventListener('toggle', onToggle);
@@ -301,6 +308,33 @@ export function SearchPopover({
       abortRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || typeof open !== 'boolean') return;
+    const isOpen = () => {
+      try {
+        return dialog.matches(':popover-open');
+      } catch {
+        return false;
+      }
+    };
+    if (open) {
+      if (!isOpen() && typeof dialog.showPopover === 'function') {
+        try {
+          dialog.showPopover();
+        } catch {
+          // Ignore if the popover is already open or unsupported
+        }
+      }
+    } else if (isOpen() && typeof dialog.hidePopover === 'function') {
+      try {
+        dialog.hidePopover();
+      } catch {
+        // Ignore
+      }
+    }
+  }, [open]);
 
   // Results from another PDF must never be shown for the current document.
   useEffect(() => {

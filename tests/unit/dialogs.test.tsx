@@ -188,6 +188,25 @@ describe('Dialogs audit regressions', () => {
     expect(screen.queryByText('Page 5 (1)')).toBeNull();
   });
 
+  it('notifies onClose when a controlled search popover closes', () => {
+    const { pdfService } = makeSearchService();
+    const onClose = vi.fn();
+    const { container } = render(
+      <SearchPopover
+        id="controlled-search"
+        pdfService={pdfService}
+        documentVersion={1}
+        onNavigatePage={vi.fn()}
+        open
+        onClose={onClose}
+      />,
+    );
+    const dialog = container.querySelector('.fb-search-dialog');
+    if (!dialog) throw new Error('Search dialog missing');
+    act(() => dispatchToggleState(dialog, 'closed'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('does not show a copied state if the share dialog closes before clipboard resolves', async () => {
     const pending = createDeferred<void>();
     const writeText = vi.fn(() => pending.promise);

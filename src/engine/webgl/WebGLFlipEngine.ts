@@ -47,7 +47,8 @@ interface SheetSlot {
   visible: boolean;
 }
 
-const SHEET_POOL_SIZE = 7;
+const SHEET_WINDOW_SIZE = 7;
+const SHEET_POOL_SIZE = 11;
 const BASE_PAGE_HEIGHT = 2.0;
 const SHEET_THICKNESS = 0.008;
 const SEGMENT_X = 36;
@@ -572,7 +573,7 @@ export class WebGLFlipEngine implements FlipEngine {
 
     // Desired physical sheets around the active spread. The turning sheet of a
     // one-spread step always lives inside both the previous and the next window.
-    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_POOL_SIZE);
+    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_WINDOW_SIZE);
 
     // Keep existing slots bound to their physical sheet so an in-flight turn
     // continues from its current progress instead of snapping/restarting.
@@ -590,7 +591,14 @@ export class WebGLFlipEngine implements FlipEngine {
       }
     }
 
-    const freeSlots = this.sheets.filter((slot) => !usedSlots.has(slot));
+    // Prefer recycling settled slots before evicting sheets that are still mid-turn.
+    const freeSlots = this.sheets
+      .filter((slot) => !usedSlots.has(slot))
+      .sort((a, b) => {
+        const aBusy = a.visible && Math.abs(a.progress - a.targetProgress) > 0.001 ? 1 : 0;
+        const bBusy = b.visible && Math.abs(b.progress - b.targetProgress) > 0.001 ? 1 : 0;
+        return aBusy - bBusy;
+      });
     let freeCursor = 0;
 
     for (const sheetNumber of desired) {
@@ -627,7 +635,7 @@ export class WebGLFlipEngine implements FlipEngine {
       );
       // Keep the outer pool slots grounded so recycling a page during rapid
       // turns never removes the last stationary sheet on either side.
-      const insidePool = isInsideSheetPool(sheetNumber, activeSpread, SHEET_POOL_SIZE);
+      const insidePool = isInsideSheetPool(sheetNumber, activeSpread, SHEET_WINDOW_SIZE);
       setTurnTarget(slot, targetProg, canAnimate && !isNewAssignment && insidePool);
       if (!canAnimate || isNewAssignment) {
         slot.cornerBias = 0;
@@ -638,6 +646,14 @@ export class WebGLFlipEngine implements FlipEngine {
     const assignedSlots = new Set(assigned.values());
     for (const slot of this.sheets) {
       if (assignedSlots.has(slot)) continue;
+      // Let sheets that slid out of the window finish turning during rapid flips.
+      if (
+        !immediate &&
+        slot.visible &&
+        Math.abs(slot.progress - slot.targetProgress) > 0.001
+      ) {
+        continue;
+      }
       slot.visible = false;
       slot.mesh.visible = false;
       slot.sheetIndex = -1;
@@ -655,7 +671,21 @@ export class WebGLFlipEngine implements FlipEngine {
   }
 
   private updateShadowPlane(): void {
-    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single');
+    const totalSheets = getTotalSheets(this.docInfo.pageCount, this.pageMode);
+    let minSheet = totalSheets;
+    let maxSheet = -1;
+    for (const sheet of this.sheets) {
+      if (!sheet.visible || sheet.sheetIndex < 0) continue;
+      minSheet = Math.min(minSheet, sheet.sheetIndex);
+      maxSheet = Math.max(maxSheet, sheet.sheetIndex);
+    }
+    const isRtl = this.direction === 'rtl';
+    const hasEarlierOffscreen = minSheet > 0 && minSheet < totalSheets;
+    const hasLaterOffscreen = maxSheet >= 0 && maxSheet < totalSheets - 1;
+    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single', {
+      left: isRtl ? hasLaterOffscreen : hasEarlierOffscreen,
+      right: isRtl ? hasEarlierOffscreen : hasLaterOffscreen,
+    });
     const shadowCenterX = (right - left) * this.pageWidth * 0.5;
     this.bookCenterX = shift * this.pageWidth;
     if (!this.shadowPlane) return;

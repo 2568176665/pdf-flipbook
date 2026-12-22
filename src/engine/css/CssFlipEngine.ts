@@ -46,7 +46,8 @@ interface CssSheetSlot {
   visible: boolean;
 }
 
-const SHEET_POOL_SIZE = 7;
+const SHEET_WINDOW_SIZE = 7;
+const SHEET_POOL_SIZE = 11;
 
 export class CssFlipEngine implements FlipEngine {
   public readonly kind = 'css' as const;
@@ -452,7 +453,7 @@ export class CssFlipEngine implements FlipEngine {
     const prevSpread = prevSpreadIndex ?? activeSpread;
     const canAnimate = !immediate && Math.abs(activeSpread - prevSpread) === 1;
 
-    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_POOL_SIZE);
+    const desired = getSheetWindow(activeSpread, totalSheets, SHEET_WINDOW_SIZE);
 
     // Keep a slot bound to the same physical sheet across turns so the
     // turning sheet continues from its current progress (real page flip).
@@ -470,7 +471,14 @@ export class CssFlipEngine implements FlipEngine {
       }
     }
 
-    const freeSlots = this.sheets.filter((slot) => !usedSlots.has(slot));
+    // Prefer recycling settled slots before evicting sheets that are still mid-turn.
+    const freeSlots = this.sheets
+      .filter((slot) => !usedSlots.has(slot))
+      .sort((a, b) => {
+        const aBusy = a.visible && Math.abs(a.progress - a.targetProgress) > 0.001 ? 1 : 0;
+        const bBusy = b.visible && Math.abs(b.progress - b.targetProgress) > 0.001 ? 1 : 0;
+        return aBusy - bBusy;
+      });
     let freeCursor = 0;
 
     for (const logicalSheet of desired) {
@@ -513,7 +521,7 @@ export class CssFlipEngine implements FlipEngine {
       const insidePool = isInsideSheetPool(
         slot.sheetIndex,
         activeSpread,
-        SHEET_POOL_SIZE,
+        SHEET_WINDOW_SIZE,
       );
       setTurnTarget(slot, targetProg, canAnimate && !isNew && insidePool);
 
@@ -528,6 +536,14 @@ export class CssFlipEngine implements FlipEngine {
     const assignedSlots = new Set(assigned.values());
     for (const slot of this.sheets) {
       if (assignedSlots.has(slot)) continue;
+      // Let sheets that slid out of the window finish turning during rapid flips.
+      if (
+        !immediate &&
+        slot.visible &&
+        Math.abs(slot.progress - slot.targetProgress) > 0.001
+      ) {
+        continue;
+      }
       slot.visible = false;
       slot.root.style.display = 'none';
       slot.sheetIndex = -1;
@@ -641,7 +657,21 @@ export class CssFlipEngine implements FlipEngine {
   private applyDomTransforms(): void {
     if (!this.bookEl) return;
 
-    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single');
+    const totalSheets = getTotalSheets(this.docInfo.pageCount, this.pageMode);
+    let minSheet = totalSheets;
+    let maxSheet = -1;
+    for (const sheet of this.sheets) {
+      if (!sheet.visible || sheet.sheetIndex < 0) continue;
+      minSheet = Math.min(minSheet, sheet.sheetIndex);
+      maxSheet = Math.max(maxSheet, sheet.sheetIndex);
+    }
+    const isRtl = this.direction === 'rtl';
+    const hasEarlierOffscreen = minSheet > 0 && minSheet < totalSheets;
+    const hasLaterOffscreen = maxSheet >= 0 && maxSheet < totalSheets - 1;
+    const { left, right, shift } = pageExtents(this.sheets, this.pageMode === 'single', {
+      left: isRtl ? hasLaterOffscreen : hasEarlierOffscreen,
+      right: isRtl ? hasEarlierOffscreen : hasLaterOffscreen,
+    });
     this.bookShiftX = shift * this.pageCssWidth;
     if (this.shadowEl) {
       this.shadowEl.style.width = (left + right) * 50 + '%';

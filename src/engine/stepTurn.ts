@@ -55,10 +55,11 @@ export function advancePage(sheet: TurnState, duration: number, dt: number): boo
 export function pageExtents(
   sheets: readonly { visible: boolean; progress: number }[],
   single: boolean,
+  resting?: { left?: boolean; right?: boolean },
 ) {
   if (single) return { left: 0, right: 1, shift: -0.5 };
-  let min = 1;
-  let max = 0;
+  let min = resting?.right ? 0 : 1;
+  let max = resting?.left ? 1 : 0;
   for (const sheet of sheets) {
     if (!sheet.visible) continue;
     min = Math.min(min, sheet.progress);

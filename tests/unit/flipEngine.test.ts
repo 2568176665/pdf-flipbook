@@ -97,6 +97,47 @@ it('keeps the spine centered when consecutive flips recycle the resting sheets',
   }
 });
 
+it('keeps turning sheets visible until their animation completes during rapid next flips', () => {
+  const frames: FrameRequestCallback[] = [];
+  const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const engine = new CssFlipEngine(createCallbacks());
+  try {
+    const host = document.createElement('div');
+    engine.mount(host);
+    engine.resize(1000, 720);
+    engine.setDocumentInfo({
+      pageCount: 40, pageAspectRatio: 0.7, hardMode: 'none', duration: 700, stiffness: 1,
+    });
+    engine.gotoPage(1, true);
+
+    for (let i = 1; i <= 5; i++) {
+      engine.next();
+      frames.shift()?.(i * 40);
+      if (i < 5) {
+        frames.shift()?.(i * 40 + 30);
+      }
+    }
+
+    const visibleSheets = Array.from(
+      host.querySelectorAll<HTMLDivElement>('.fb-css-sheet'),
+    ).filter((el) => el.style.display === 'block');
+    const midTurnAngles = visibleSheets
+      .map((el) => {
+        const match = /rotateY\(([-\d.]+)deg\)/.exec(el.style.transform);
+        return match ? Number(match[1]) : 0;
+      })
+      .filter((deg) => deg < -0.5 && deg > -179.5);
+
+    expect(midTurnAngles.length).toBe(5);
+  } finally {
+    engine.dispose();
+    raf.mockRestore();
+  }
+});
+
 describe('CssFlipEngine audit regressions', () => {
   it('uses spread bounds on odd-page documents while preserving direct target pages', () => {
     const engine = new CssFlipEngine(createCallbacks());

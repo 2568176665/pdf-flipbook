@@ -159,13 +159,18 @@ export function getSheetWindow(
   return desired;
 }
 
-/** Outer pool slots are grounded so recycling never leaves one side empty. */
+/** Sheets stay animated while they remain inside the active pool window. */
 export function isInsideSheetPool(
   sheetNumber: number,
   activeSpread: number,
   poolSize: number,
 ): boolean {
-  return Math.abs(sheetNumber - activeSpread) < Math.floor(poolSize / 2);
+  if (poolSize <= 0) return false;
+  const halfPool = Math.floor(poolSize / 2);
+  return (
+    sheetNumber >= activeSpread - halfPool &&
+    sheetNumber <= activeSpread + poolSize - halfPool - 1
+  );
 }
 
 /**

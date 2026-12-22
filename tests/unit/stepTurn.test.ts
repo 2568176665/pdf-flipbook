@@ -8,6 +8,7 @@ import {
   getSheetFacePages,
   getSheetWindow,
   getTotalSheets,
+  isInsideSheetPool,
   pageExtents,
   setTurnTarget,
   stepTurn,
@@ -117,6 +118,11 @@ describe('shared navigation and sheet rules', () => {
     expect(getTotalSheets(5, 'double')).toBe(3);
     expect(getTotalSheets(5, 'single')).toBe(5);
     expect(getSheetWindow(1, 4, 5)).toEqual([0, 1, 2, 3]);
+    expect(isInsideSheetPool(0, 3, 7)).toBe(true);
+    expect(isInsideSheetPool(6, 3, 7)).toBe(true);
+    expect(isInsideSheetPool(-1, 3, 7)).toBe(false);
+    expect(isInsideSheetPool(7, 3, 7)).toBe(false);
+    expect(isInsideSheetPool(1, 3, 0)).toBe(false);
   });
 
   it('fits each page into the same letterboxed content rectangle', () => {
